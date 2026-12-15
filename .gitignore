@@ -1,0 +1,14 @@
+# Only publish source, templates, tests and the synthetic example.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/*.py
+!/requirements*.txt
+!/run_stock_feed.cmd
+!/report_template.html
+!/v3.html
+!/examples/
+/examples/*
+!/examples/demo.jsonl

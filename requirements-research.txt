@@ -1,0 +1,5 @@
+requests>=2.31,<3
+numpy==1.26.4
+onnxruntime==1.25.0
+tokenizers==0.22.2
+jieba==0.42.1

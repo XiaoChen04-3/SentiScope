@@ -1,0 +1,66 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>讨论立场与主题回放 · efunds</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#152d36;background:#f2f5f3;font:15px/1.65 "Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1160px;margin:auto;padding:32px 4%}header,.line,.stats,.legend{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between;border-bottom:2px solid #136a5d;padding-bottom:15px}header b{font-size:19px;color:#136a5d}
+h1{margin:24px 0 6px;font-size:29px}h2{font-size:18px;margin:0 0 12px}p{margin:7px 0}small,.sub{color:#526973;font-size:13px}
+section,.stats>div{padding:20px;background:white;border:1px solid #dde6e0;border-radius:10px;margin-top:16px}
+.stats>div{flex:1;min-width:135px}.stats b{display:block;font:600 28px/1.4 Arial;color:#0d6159}
+select,input{max-width:100%;padding:9px;background:white;border:1px solid #bacbc4;border-radius:6px;font:inherit;color:inherit}
+.chart{display:grid;grid-template-columns:95px 1fr 145px;gap:12px;align-items:center;margin:13px 0}
+.bar{display:flex;height:19px;border-radius:3px;overflow:hidden}.legend{font-size:13px;margin-bottom:12px}
+i{display:inline-block;height:10px;width:10px;margin-right:5px}article{border-top:1px solid #dfe8e2;padding:14px 0;overflow-wrap:anywhere}
+summary{cursor:pointer;color:#216859}a{color:#136a5d}.tag{color:#805320;background:#fff5df;padding:3px 7px}
+button{background:#136a5d;border:none;color:white;padding:8px 16px;border-radius:5px;cursor:pointer}
+@media(max-width:620px){.chart{grid-template-columns:54px 1fr;gap:5px;font-size:13px}.chart span:last-child{grid-column:2}.stats>div{min-width:43%;padding:12px;margin-top:4px}section{padding:14px}main{padding:16px}}
+</style>
+<main>
+<header><b>efunds　/　观点研究</b><span id="stamp"></span></header>
+<h1>讨论立场与主题回放</h1>
+<p class="sub" id="method"></p>
+<div class="line"><select aria-label="目标" id="target"></select><select aria-label="口径" id="mode"><option value="stance">模型综合立场</option><option value="screened">证据筛查后</option><option value="short">短期</option><option value="long">中长期</option><option value="unspecified">期限未说明</option></select></div>
+<div class="stats" id="stats"></div><p id="caution"></p>
+<section><h2>逐日多空分布</h2><div id="legend" class="legend"></div><div id="chart"></div>
+<small>横条为有效发言中的占比，悬停查看数量。S =（涨 − 跌）/（涨 + 跌 + 观望）。未列出的日期无可用记录。当天未结束的数据仅作描述。</small></section>
+<section id="marketSection"><h2>每日行情与讨论</h2><p id="series"></p>
+<div style="overflow:auto"><table style="width:100%;text-align:right;white-space:nowrap;line-height:2"><thead><tr><th>日期</th><th>有效发言</th><th>所选口径 S</th><th>收盘</th><th>涨跌幅</th><th>状态</th></tr></thead><tbody id="market"></tbody></table></div>
+<small>按北京时间自然日对照，仅展示有讨论的日期。周末不沿用前收盘，日线仅供回顾。</small></section>
+<section><h2>主题与原文核查</h2><div class="line"><select aria-label="主题" id="topic"></select><select aria-label="方向" id="side"><option value="">全部立场</option><option>涨</option><option>跌</option><option>观望</option><option>未知</option></select><input id="find" placeholder="搜索原文" aria-label="搜索原文"></div><p id="matches"></p><div id="evidence"></div><button id="more">再显示 20 条</button></section>
+<p class="sub">聚类名称取中心样本的模型议题。筛查会把证据薄弱的判断降为未知。标签未经独立人工验收，不能据此判断价格是否合理。</p>
+</main>
+<script type="application/json" id="raw">__PAYLOAD__</script>
+<script>
+const $=id=>document.getElementById(id),d=JSON.parse($('raw').textContent),colors=['#c35c44','#178474','#486f9d','#c9d3d5'],sides=['涨','跌','观望','未知'],keys=['bull','bear','neutral','unknown'];
+const txt=(id,s)=>$(id).textContent=s,escapeHTML=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),num=s=>s===''?'—':Number(s).toFixed(3);
+const names=new Map(d.labels.map(r=>[r.target,r.name]));
+for(let r of d.summary.filter(x=>x.horizon==='stance').sort((a,b)=>b.total-a.total))$('target').add(new Option(names.get(r.target)+' · '+r.target+' ('+r.total+')',r.target));
+txt('stamp',d.meta.model+'　/　截点 '+d.meta.cutoff.slice(0,16).replace('T',' '));
+txt('method',(d.meta.clock==='published'?'按发布时间近似回放，不代表历史时点真实可见。':'按首次观测时间汇总，集中回采会形成采集峰值。')+' 每条有效发言等权，未达到作者和讨论树门槛时不推算覆盖率。');
+$('legend').innerHTML=sides.map((s,i)=>'<span><i style="background:'+colors[i]+'"></i>'+s+'</span>').join('');
+let limit=20;
+function update(reset){
+ const code=$('target').value,h=$('mode').value,pick=r=>r.target===code&&r.horizon===h,r=d.summary.find(pick);
+ $('stats').innerHTML=[['候选发言',r.total],['有效发言',r.n],['方向可判',r.known],['净立场 S',num(r.S)],['方向未知',r.unknown]].map(([k,v])=>'<div>'+k+'<b>'+v+'</b></div>').join('');
+ const days=d.daily.filter(pick).map(x=>x.day);
+ txt('caution',days[0]+' 至 '+days[days.length-1]+' · ' + (d.focus?'仅判断该入口标的，正文其他股票不另计。':'') + '未验证整段覆盖。待标注 '+r.pending+' 条，传播 '+r.copies+' 条，无关或存疑 '+(+r.off_target+ +r.uncertain)+' 条。');
+ const prices=d.market.filter(x=>x.target===code);
+ $('marketSection').hidden=!prices.length;
+ txt('series',prices.length?prices[0].market+' · '+prices[0].ts_code+' · Tushare':'');
+ $('market').innerHTML=prices.map(x=>{
+   const day=d.daily.find(y=>pick(y)&&y.day===x.day);
+   return '<tr>'+[x.day,day.n,num(day.S),x.close||'—',x.pct_chg?x.pct_chg+'%':'—',x.status].map(v=>'<td>'+escapeHTML(v)+'</td>').join('')+'</tr>';
+ }).join('');
+ $('chart').innerHTML=d.daily.filter(pick).map(x=>'<div class="chart"><span>'+x.day.slice(5)+'</span><div class="bar">'+keys.map((k,i)=>'<div title="'+sides[i]+' '+x[k]+'" style="background:'+colors[i]+';width:'+100*x[k]/Math.max(1,x.n)+'%"></div>').join('')+'</div><span>'+x.n+' 条　S '+num(x.S)+'</span></div>').join('');
+ if(reset){$('topic').replaceChildren(new Option('全部主题',''));for(const t of d.clusters.filter(x=>x.target===code))$('topic').add(new Option(t.cluster+' '+t.topic+' ('+t.size+')',t.cluster));$('find').value='';$('side').value=''}
+ show(true)
+}
+function show(reset){
+ if(reset)limit=20;
+ const h=$('mode').value,rows=d.labels.filter(x=>x.target===$('target').value&&x.state==='有效'&&(!$('topic').value||x.cluster===$('topic').value)&&(!$('side').value||x[h]===$('side').value)&&x.text.includes($('find').value)).reverse();
+ txt('matches',rows.length+' 条　'+sides.map(s=>s+' '+rows.filter(x=>x[h]===s).length).join(' · '));
+ $('evidence').innerHTML=rows.slice(0,limit).map(r=>'<article><b>'+escapeHTML(r[h])+'　'+escapeHTML(r.topic)+'</b>　'+escapeHTML(r.emotion)+' · '+escapeHTML(r.intent)+'　<small>'+r.at.slice(0,16).replace('T',' ')+' '+r.cluster+'</small><p>'+escapeHTML(r.quote||'未提取连续引文')+'</p>'+(r.review_flags.length?'<small class="tag">'+r.review_flags.join(' · ')+'</small>':'')+'<details><summary>核对列表原文</summary>'+escapeHTML(r.text)+'<br>'+(/^https:\/\/xueqiu\.com\/\d+\/\d+$/.test(d.urls[r.mid])?'<a target="_blank" rel="noreferrer" href="'+d.urls[r.mid]+'">查看原帖</a>':r.mid)+'</details></article>').join('');
+ $('more').hidden=rows.length<=limit
+}
+$('target').onchange=()=>update(true);$('mode').onchange=()=>update(false);for(const k of ['side','find','topic'])$(k).oninput=()=>show(true);$('more').onclick=()=>{limit+=20;show(false)};update(true)
+</script></html>
