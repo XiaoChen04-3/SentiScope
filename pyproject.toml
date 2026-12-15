@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sentiscope"
+version = "0.1.0"
+requires-python = ">=3.11,<3.13"
+dependencies = ["requests>=2.31,<3"]
+
+[project.optional-dependencies]
+collection = ["playwright>=1.50,<2"]
+research = ["numpy==1.26.4", "onnxruntime==1.25.0", "tokenizers==0.22.2", "jieba==0.42.1"]
+desktop = ["playwright==1.66.0", "pywin32>=306; sys_platform == 'win32'", "pyinstaller>=6,<7; sys_platform == 'win32'"]
+build = ["pip-tools>=7.5,<8", "packaging>=23"]
+
+[project.scripts]
+sentiscope = "sentiscope.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["sentiscope*"]
+
+[tool.setuptools.package-data]
+"sentiscope.reporting" = ["*.html", "*.css", "*.js"]
+"sentiscope.research" = ["*.html"]

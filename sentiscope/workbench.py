@@ -37,7 +37,8 @@ def symbol_url(url):
             return match[1].upper()
 
 
-def save_config(provider, secret, market, home=HOME):
+def save_config(provider, secret, market, home=None):
+    home = home or HOME
     import win32crypt
     value = json.dumps([provider.base,provider.model,secret,market]).encode()
     blob = win32crypt.CryptProtectData(value,'SentiScope',None,None,None,1)
@@ -46,7 +47,8 @@ def save_config(provider, secret, market, home=HOME):
     temp.replace(home/'settings.dat')
 
 
-def config(home=HOME):
+def config(home=None):
+    home = home or HOME
     import win32crypt
     file = home/'settings.dat'
     if file.exists():

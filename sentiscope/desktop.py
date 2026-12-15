@@ -276,33 +276,43 @@ class App:
 
 def main():
     ctypes.windll.user32.SetProcessDPIAware()
+    if '--self-test' in sys.argv:
+        with tempfile.TemporaryDirectory() as folder:
+            w.HOME = Path(folder)
+            self_test(w.HOME)
+        return
     w.HOME.mkdir(parents=True,exist_ok=True)
     root=tk.Tk()
     app=App(root)
-    if '--self-test' in sys.argv:
-        from sentiscope.reporting.report import render
-        from sentiscope.messages import CN
-        with tempfile.TemporaryDirectory() as folder:
-            path=Path(folder)
-            w.save_config(Provider(GO,DEFAULT),'dummy','',path)
-            assert w.config(path)[1]=='dummy'
-            row=dict(symbol='BK0088',message_id='1',message_type='post',published_at='2026-12-10T10:00:00+08:00',text='测试',sentiment='中性')
-            assert render([row],path,path).exists()
-            with w.sync_playwright() as pw:
-                ctx=pw.chromium.launch_persistent_context(str(path/'test'),channel='msedge',headless=True)
+    root.mainloop()
+
+
+def self_test(path):
+    from sentiscope.reporting.report import render
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        app = App(root)
+        w.save_config(Provider(GO,DEFAULT),'dummy','',path)
+        assert w.config(path)[1]=='dummy'
+        row=dict(symbol='BK0088',message_id='1',message_type='post',published_at='2026-12-10T10:00:00+08:00',text='测试',sentiment='中性')
+        assert render([row],path,path).exists()
+        with w.sync_playwright() as pw:
+            ctx=pw.chromium.launch_persistent_context(str(path/'test'),channel='msedge',headless=True)
+            try:
                 tab=ctx.new_page()
                 tab.set_content('<body></body>')
                 tab.evaluate(w.BUTTON)
                 tab.locator('#sentiscope-panel').click()
                 assert tab.evaluate("document.getElementById('sentiscope-panel').dataset.selected") is not None
+            finally:
                 ctx.close()
-            app.settings=(Provider(GO,DEFAULT),'dummy','')
-            for view in [app.setup,app.home,app.history]:
-                view()
-                root.update()
+        app.settings=(Provider(GO,DEFAULT),'dummy','')
+        for view in [app.setup,app.home,app.history]:
+            view()
+            root.update()
+    finally:
         root.destroy()
-        return
-    root.mainloop()
 
 
 if __name__=='__main__':

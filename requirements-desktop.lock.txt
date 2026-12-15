@@ -11,4 +11,7 @@ pyinstaller-hooks-contrib==2026.11
 pywin32==312
 pywin32-ctypes==0.2.3
 requests==2.34.2
-urllib3==2.8.0
+urllib3==2.8.1
+
+# The following packages are considered to be unsafe in a requirements file:
+setuptools==84.2.1

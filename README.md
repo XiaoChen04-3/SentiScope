@@ -8,7 +8,7 @@
 
 ~~~powershell
 py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-stock-feed.txt
+.\.venv\Scripts\python.exe -m pip install ".[collection]"
 ~~~
 
 双击 **run_stock_feed.cmd**，输入单个股票或板块代码，例如 SH601166 或 BK0088。在 Edge 中登录雪球。程序遍历可见列表和回复，生成 runs 下的独立目录，成功后用默认浏览器打开 index.html。命令行不带 --open 时只写文件并打印路径。原有 pipeline.py 仍可使用。
@@ -50,7 +50,7 @@ py -3.11 -m venv .venv
 独立命令使用 python -m 加模块名。sentiscope.collection.feed 可单独读取主帖，sentiscope.collection.replies 支持雪球或股吧楼内回复。sentiscope.research.workflow 首次编码需下载 BGE 模型，sentiscope.research.verify 用于校验研究快照。
 
 ~~~powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install ".[research,collection,desktop]"
 .\.venv\Scripts\python.exe -m unittest discover
 ~~~
 

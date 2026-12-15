@@ -1,2 +1,0 @@
--r requirements-stock-feed.txt
--r requirements-research.txt

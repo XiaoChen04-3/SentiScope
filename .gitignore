@@ -4,7 +4,8 @@
 !/README.md
 !/LICENSE
 !/pipeline.py
-!/requirements*.txt
+!/requirements-desktop.lock.txt
+!/pyproject.toml
 !/run_stock_feed.cmd
 !/sentiscope/
 !/tests/
