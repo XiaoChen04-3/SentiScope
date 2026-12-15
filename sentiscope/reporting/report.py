@@ -4,7 +4,7 @@ import json
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
-from sentiscope.messages import CN, read, safe_error
+from sentiscope.messages import CN, cn_datetime, cn_day, read, safe_error
 from sentiscope.collection.xueqiu import safe_csv
 from sentiscope.providers.market import series
 from sentiscope.analysis.timeline import signals, directions, joint
@@ -39,8 +39,7 @@ def summary(rows):
         yield dict(scope=scope, day='全期', delta=None, **stats(group))
         days = defaultdict(list)
         for r in group:
-            days[datetime.fromisoformat(
-                r['published_at']).astimezone(CN).date()].append(r)
+            days[cn_day(r['published_at'])].append(r)
         prev = None
         for d in sorted(days):
             x = stats(days[d])
@@ -86,8 +85,7 @@ def render(rows, out, folder):
                 or not t.get('done')) for t in threads.values())
     posts = sum(r['message_type'] == 'post' for r in rows)
 
-    def stamp(r): return datetime.fromisoformat(
-        r['published_at']).astimezone(CN).isoformat(timespec='seconds')
+    def stamp(r): return cn_datetime(r['published_at']).isoformat(timespec='seconds')
     messages = [{**{k: r.get(k) for k in fields},
                  'published_at': stamp(r)} for r in rows]
     table(out/'joint.csv', joint(dict(day=r['published_at'][:10], **r) for r in messages))

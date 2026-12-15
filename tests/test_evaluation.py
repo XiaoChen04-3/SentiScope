@@ -1,9 +1,21 @@
 import unittest
 
-from sentiscope.analysis.evaluation import compare, daily_metrics, index, metrics
+from sentiscope.analysis.evaluation import align, compare, daily_metrics, index, metrics
 
 
 class Evaluation(unittest.TestCase):
+    def test_compound_keys_and_legacy_migration(self):
+        rows = [dict(symbol=s, namespace=n, message_id='1', reference='积极', sentiment='积极')
+                for s,n in [('SH600001','post'), ('SH600001','comment'), ('SZ000001','post')]]
+        ref = index(rows)
+        self.assertEqual(len(ref), 3)
+        self.assertEqual(len(compare(ref, index(reversed(rows)))), 3)
+        with self.assertRaisesRegex(ValueError, '迁移'):
+            align(index([dict(message_id='1', reference='积极')]), ref)
+        single = index(rows[:1])
+        self.assertEqual(len(compare(index([dict(message_id='1', reference='积极')]), single)), 1)
+        with self.assertRaisesRegex(ValueError, '复合'):
+            align(single, index(rows[1:2]))
     def test_alignment(self):
         ref = {'1': {'reference': '积极'}, '2': {'reference': '混合'}}
         pred = {'2': {'sentiment': '中性'}, '1': {'sentiment': '积极'}}

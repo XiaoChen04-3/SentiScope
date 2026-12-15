@@ -1,6 +1,7 @@
 """RQ1/RQ2. All input must already be unique by message and target."""
 from collections import Counter,defaultdict
 from datetime import datetime,timedelta
+from sentiscope.messages import cn_datetime
 
 HORIZONS=('short','long','unspecified')
 
@@ -61,14 +62,14 @@ def windows(rows,minutes,cutoff,by_topic=False,clock='published'):
     bins=defaultdict(list)
     for r in rows:
         if by_topic and not r.get('cluster'):continue
-        start=floor(datetime.fromisoformat(r['at']),minutes)
+        start=floor(cn_datetime(r['at']),minutes)
         if start+width<=cutoff:
             bins[(r['target'],r['cluster'] if by_topic else '',start)].append(r)
     prev={}
     known_roots={}
     for r in rows:
         if r['kind']=='post':
-            known_roots[r['thread']]=datetime.fromisoformat(r['at'])
+            known_roots[r['thread']]=cn_datetime(r['at'])
     for (target,topic,t),items in sorted(bins.items()):
         out,votes=metrics(items)
         screened,_=metrics(items,'screened')

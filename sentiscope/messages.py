@@ -3,7 +3,7 @@ import csv, json, re, hashlib
 import os
 import tempfile
 from contextlib import contextmanager
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 from collections import defaultdict
 
@@ -56,13 +56,30 @@ def inputs(files):
                         like_count=int(r['like_count']) if r.get('like_count') else None,
                         time_cn=r['time_cn'],text=r['text'],observed_at=r.get('observed_at'))
 
-def timestamp(v):
-    if not v:
-        return None
-    t=datetime.fromisoformat(v)
-    if t.tzinfo is None:
+def cn_datetime(value):
+    t = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if not isinstance(t, datetime) or t.tzinfo is None or t.utcoffset() is None:
         raise ValueError('时间必须带时区')
-    return t.astimezone(CN).isoformat(timespec='microseconds')
+    return t.astimezone(CN)
+
+
+def cn_day(value):
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and len(value) == 10:
+        return date.fromisoformat(value)
+    return cn_datetime(value).date()
+
+
+def cn_range(rows, field='published_at'):
+    days = [cn_day(r[field]) for r in rows]
+    if not days:
+        raise ValueError('没有日期')
+    return min(days), max(days)
+
+
+def timestamp(v):
+    return cn_datetime(v).isoformat(timespec='microseconds') if v else None
 
 def build(files,out,cutoff,clock,focus=None):
     versions,links,counts={}, {}, {}

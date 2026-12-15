@@ -1,6 +1,7 @@
 """Publication-time series. Compare directions only within the same message."""
 from collections import Counter
 from itertools import combinations
+from sentiscope.messages import cn_day
 
 AXES = {
     'sent': {'积极': 1, '消极': -1},
@@ -50,7 +51,7 @@ def signals(rows):
 
 def joint(rows):
     """Sparse four-way table, preserving planned, historical and conditional acts."""
-    counts = Counter((r['day'], r['sentiment'], r.get('price'), r.get('action'),
+    counts = Counter((cn_day(r.get('published_at') or r['day']).isoformat(), r['sentiment'], r.get('price'), r.get('action'),
                       r.get('action_time')) for r in rows)
     return [dict(day=d, sentiment=s, price=p, action=a, action_time=t, count=n)
             for (d, s, p, a, t), n in counts.items()]

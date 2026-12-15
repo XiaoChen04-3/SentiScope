@@ -2,9 +2,9 @@
 import argparse
 from datetime import datetime, date
 from pathlib import Path
-from sentiscope.messages import CN, read, safe_error
+from sentiscope.messages import CN, cn_range, read, safe_error
 from sentiscope.analysis.sentiment import post, uid
-from sentiscope.analysis.workflow import analyze_target
+from sentiscope.analysis.workflow import analyze_target, fork_run
 from sentiscope.collection.crawler import crawl
 from sentiscope.providers import market as prices
 
@@ -32,12 +32,12 @@ def main():
         parser.error('输入和恢复不能同时使用')
     if args.offline and not (args.input or args.resume):
         parser.error('离线模式需要本地数据')
-    out = args.resume or Path(
+    out = fork_run(args.resume) if args.resume else Path(
         'runs')/(code+'_'+datetime.now(CN).strftime('%Y%m%d_%H%M%S_%f'))
     if not args.resume:
         out.mkdir(parents=True)
     print('输出目录', out)
-    file = out/'messages.jsonl'
+    file = (args.resume or out)/'messages.jsonl'
     if args.input or file.exists():
         rows = {}
         for r in read(args.input or file):
@@ -53,9 +53,8 @@ def main():
     if not rows:
         raise ValueError('无该标的消息')
     def market_policy(code, rows, out, folder):
-        days = [date.fromisoformat(r['published_at'][:10]) for r in rows]
         try:
-            prices.download([code], min(days), max(days), folder)
+            prices.download([code], *cn_range(rows), folder)
         except (ValueError, EOFError) as e:
             print('行情缺失', safe_error(e))
     def review_policy(out):
@@ -67,7 +66,8 @@ def main():
             print('讨论未发布',safe_error(exc, (key,)))
     report = analyze_target(code, rows, out, Path('.work/sentiment.db'), Path('market_daily'),
         provider=provider, key=key, infer=not args.offline, online_name=not args.offline,
-        resume=bool(args.resume), prices=None if args.offline else market_policy,
+        label_source=(args.resume/'labels.jsonl') if args.resume else None,
+        prices=None if args.offline else market_policy,
         review=None if args.discussion == 'off' else review_policy, notify=print)
     print('离线报告', report.resolve())
     if args.open_report:

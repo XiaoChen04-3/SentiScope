@@ -125,7 +125,7 @@ def batches(todo):
     yield from structured.batches(todo, 12, 8000, 16000, size)
 
 
-def annotate(rows, db, out, infer=True, provider=None, key=None):
+def annotate(rows, db, out, infer=True, provider=None, key=None, label_source=None):
     from sentiscope.providers.settings import Provider
     requested = provider
     provider = provider or flash.PROVIDER
@@ -135,7 +135,7 @@ def annotate(rows, db, out, infer=True, provider=None, key=None):
         raise ValueError('duplicate messages')
     if len({r['symbol'] for r in rows}) != 1 or any(r.get('source', 'xueqiu') != 'xueqiu' for r in rows):
         raise ValueError('标的或来源不匹配')
-    saved_path = out/'labels.jsonl'
+    saved_path = label_source or out/'labels.jsonl'
     saved = {}
     if saved_path.exists():
         for entry in read(saved_path):
@@ -144,7 +144,10 @@ def annotate(rows, db, out, infer=True, provider=None, key=None):
                 raise ValueError('旧标签复合键重复，已保留原文件')
             saved[k] = entry
         if set(saved) - set(lookup):
-            raise ValueError('旧标签标的或消息键不匹配，已保留原文件')
+            if label_source is None:
+                raise ValueError('旧标签标的或消息键不匹配，已保留原文件')
+            print('旧标签标的或消息键不匹配，原文件已保留')
+            saved = {}
     result = {}
     todo = {}
     for k, r in lookup.items():
@@ -181,7 +184,10 @@ def annotate(rows, db, out, infer=True, provider=None, key=None):
                 result[k]['label_hash'] = label_hash(candidate)
                 break
         if k in saved and saved[k].get('sentiment') != '待处理' and result[k]['sentiment'] == '待处理':
-            raise ValueError('旧标签规则、模型、输入摘要或引文失效，已保留原产物，请使用新目录：'+k)
+            reason = '旧标签规则、模型、输入摘要或引文失效'
+            if label_source is None:
+                raise ValueError(reason+'，已保留原产物，请使用新目录：'+k)
+            result[k]['reason'] = reason+'，原产物已保留'
         if result[k]['sentiment'] != '待处理':
             continue
         if not item[-1]:

@@ -8,7 +8,7 @@ import jieba
 import sentiscope.providers.opencode as flash
 import sentiscope.research.topics as topics
 import sentiscope.providers.market as prices
-from sentiscope.messages import CN,build,read,write,timestamp,digest,TAG
+from sentiscope.messages import CN,build,read,write,timestamp,digest,TAG,cn_day
 from sentiscope.research.metrics import group,metrics,summary,overall,windows
 
 def csvfile(out,name,rows):
@@ -121,12 +121,12 @@ def analyze(args):
     csvfile(out,'examples',examples)
     csvfile(out,'overview',summary(tasks,['target']))
     csvfile(out,'clusters',summary(valid,['target','cluster']))
-    for r in tasks:r['day']=r['at'][:10]
+    for r in tasks:r['day']=cn_day(r['at']).isoformat()
     csvfile(out,'by_day',summary(tasks,['target','day']))
     if args.fetch_prices:
         targets=sorted({t['target'] for t in tasks})
-        prices.download(targets,datetime.fromisoformat(min(t['day'] for t in tasks)).date(),
-                        datetime.fromisoformat(max(t['day'] for t in tasks)).date(),Path('market_daily'))
+        prices.download(targets,cn_day(min(t['day'] for t in tasks)),
+                        cn_day(max(t['day'] for t in tasks)),Path('market_daily'))
     csvfile(out,'daily_market',prices.join_daily(out,Path('market_daily'),cutoff))
     csvfile(out,'timeline',(row for m in [5,15,60,1440] for row in windows(tasks,m,cutoff,False,args.clock)))
     csvfile(out,'topic_timeline',(row for m in [5,60,1440] for row in windows(valid,m,cutoff,True,args.clock)))

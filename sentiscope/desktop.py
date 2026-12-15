@@ -260,7 +260,7 @@ class App:
                 self.events.put((done,value))
             except Exception as exc:
                 reason=str(exc) if type(exc) in (ValueError,RuntimeError) else type(exc).__name__+' · 请检查网络、Edge 和登录状态'
-                    self.events.put((self.show_error,safe_error(reason, self.settings[1:] if self.settings else ())))
+                self.events.put((self.show_error,safe_error(reason, self.settings[1:] if self.settings else ())))
         threading.Thread(target=worker,daemon=True).start()
 
     def show_error(self, reason):

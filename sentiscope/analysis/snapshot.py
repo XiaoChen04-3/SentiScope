@@ -7,16 +7,13 @@ from datetime import datetime
 from statistics import mean
 
 from sentiscope.analysis.sentiment import uid, payload, validate_label
-from sentiscope.messages import CN, digest, read
+from sentiscope.messages import cn_datetime, digest, read
 from sentiscope.providers.instruments import resolve
 from sentiscope.reporting.report import summary, stats
 
 
 def stamp(value):
-    dt = datetime.fromisoformat(value)
-    if dt.tzinfo is None:
-        raise ValueError('时间必须带时区')
-    return dt.astimezone(CN)
+    return cn_datetime(value)
 
 
 def fingerprint(obj):

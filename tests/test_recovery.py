@@ -1,16 +1,21 @@
 import json
+import os
+import shutil
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
 from sentiscope.analysis import sentiment as s
 from sentiscope.discussion import publish
 from sentiscope.analysis.snapshot import freeze
+from sentiscope.analysis.workflow import fork_run
 from sentiscope.reporting.report import render
 from sentiscope.messages import read, write
 from sentiscope.providers.settings import Provider, GO
 from sentiscope.providers import opencode
+from sentiscope.cli import main
 
 
 def message(i='1', **kw):
@@ -111,6 +116,43 @@ class Recovery(unittest.TestCase):
         self.assertTrue((dest/'publish-errors.jsonl').exists())
         self.assertFalse(list(dest.glob('.ss-*')))
 
+    def test_deep_path_and_replace_failure(self):
+        root = self.root
+        first = self.root/('a'*45)
+        def cleanup_deep():
+            target = first.resolve()
+            if target.parent != self.root.resolve():
+                raise ValueError('temporary target escaped test directory')
+            if target.exists():
+                path = Path(chr(92)*2+'?'+chr(92)+str(target)) if os.name == 'nt' else target
+                shutil.rmtree(path)
+        self.addCleanup(cleanup_deep)
+        for part in ('a'*45, 'b'*45, 'c'*45):
+            root = root/part
+        if os.name == 'nt':
+            root = Path(chr(92)*2+'?'+chr(92)+str(root.resolve()))
+        dest = root/'discussion'/('d'*24)/('e'*24)
+        dest.mkdir(parents=True)
+        report = root/'index.html'
+        report.write_text('<footer>旧入口</footer>', 'utf8')
+        snap = dict(snapshot_id='s', cutoff=None)
+        result = dict(mode='single', turns={}, claim_id='c', previous=None, status='完成', calls=0)
+        def render_page(path, *_):
+            path.write_text('页面', 'utf8')
+        replace = Path.replace
+        def fail_report(path, target):
+            if target == report:
+                raise OSError('simulated')
+            return replace(path, target)
+        with patch('sentiscope.reporting.discussion.render', side_effect=render_page), \
+                patch.object(Path, 'replace', fail_report):
+            with self.assertRaises(OSError):
+                publish(dest, snap, result)
+        self.assertEqual(report.read_text('utf8'), '<footer>旧入口</footer>')
+        entry = next(read(dest/'runs.jsonl'))
+        self.assertEqual((dest/entry['page']).read_text('utf8'), '页面')
+        self.assertTrue((dest/'publish-errors.jsonl').exists())
+
     def test_tampered_label_with_unchanged_input_hash(self):
         with patch.object(opencode, 'request', side_effect=infer):
             data = self.run_label(key='dummy')
@@ -122,3 +164,36 @@ class Recovery(unittest.TestCase):
             write(self.root/'labels.jsonl', [dict(labels[0], **changes)])
             with self.assertRaisesRegex(ValueError, '标签'):
                 freeze(self.root)
+
+    def test_replay_preserves_source_on_mismatch(self):
+        source = self.root/'source'
+        source.mkdir()
+        with patch.object(opencode, 'request', side_effect=infer):
+            s.annotate(self.rows, self.db, source, provider=self.provider, key='dummy')
+        write(source/'messages.jsonl', self.rows)
+        original = (source/'labels.jsonl').read_bytes()
+        out = fork_run(source)
+        changed = [dict(self.rows[0], text='父帖已修改')]
+        self.db.execute('DELETE FROM labels')
+        data = s.annotate(changed, self.db, out, infer=False, provider=self.provider,
+                          label_source=source/'labels.jsonl')
+        self.assertEqual(data[0]['sentiment'], '待处理')
+        self.assertIn('失效', data[0]['reason'])
+        self.assertEqual(original, (source/'labels.jsonl').read_bytes())
+
+    def test_offline_cli_without_database_or_network(self):
+        source = self.root/'source'
+        source.mkdir()
+        write(source/'messages.jsonl', self.rows)
+        with patch.object(opencode, 'request', side_effect=infer):
+            s.annotate(self.rows, self.db, source, provider=self.provider, key='dummy')
+        original = {p.name:p.read_bytes() for p in source.iterdir()}
+        with chdir(self.root), patch('sys.argv', ['sentiscope','BK9999','--resume',str(source),
+                                                  '--offline','--discussion','off']), \
+                patch('socket.socket.connect', side_effect=AssertionError('network')), \
+                patch('requests.get', side_effect=AssertionError('network')), \
+                patch('requests.post', side_effect=AssertionError('network')):
+            main()
+        replay = next(self.root.glob('replay-*'))
+        self.assertEqual(list(read(replay/'labels.jsonl'))[0]['sentiment'], '积极')
+        self.assertEqual(original, {p.name:p.read_bytes() for p in source.iterdir()})

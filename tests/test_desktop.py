@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from sentiscope import workbench as w
+from sentiscope import desktop
 from sentiscope.providers.settings import Provider, DEFAULT, GO
 
 

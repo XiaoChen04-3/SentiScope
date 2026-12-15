@@ -4,7 +4,7 @@ import csv
 from collections import Counter
 from pathlib import Path
 
-from sentiscope.messages import read
+from sentiscope.messages import cn_day, read
 
 CLASSES = ('积极', '消极', '中性', '混合', '无法判断', '无关')
 GROUPS = ('积极', '消极', '其他')
@@ -21,16 +21,44 @@ def group(label):
 def index(rows):
     result = {}
     for row in rows:
-        key = row['message_id']
-        if not key or key in result:
-            raise ValueError(f'duplicate or empty ID {key}')
+        mid = '' if row.get('message_id') is None else str(row['message_id'])
+        symbol = (row.get('symbol') or '').strip().upper()
+        namespace = row.get('namespace')
+        if not namespace and row.get('message_type'):
+            namespace = 'post' if row['message_type'] == 'post' else 'comment'
+        if bool(symbol) != bool(namespace) or namespace and namespace not in ('post', 'comment'):
+            raise ValueError('参考数据需同时提供 symbol、namespace 和 message_id')
+        key = (symbol, namespace, mid) if symbol else mid
+        if not mid or key in result:
+            raise ValueError('消息键重复或为空，请迁移参考集并补充 symbol、namespace')
         result[key] = row
+    if any(isinstance(k, tuple) for k in result) and any(isinstance(k, str) for k in result):
+        raise ValueError('参考数据混用了旧键和复合键，请补齐 symbol、namespace')
     return result
 
 
+def align(reference, other):
+    if reference.keys() == other.keys():
+        return other
+    def by_id(items):
+        out = {}
+        for key, value in items.items():
+            mid = key[-1] if isinstance(key, tuple) else key
+            if mid in out:
+                raise ValueError('旧 message_id 存在歧义，请迁移参考集并补充 symbol、namespace')
+            out[mid] = value
+        return out
+    # Only bridge a legacy ID-only set when both sides have unique IDs.
+    if reference and other and isinstance(next(iter(reference)), tuple) == isinstance(next(iter(other)), tuple):
+        raise ValueError('复合消息键不匹配')
+    left, right = by_id(reference), by_id(other)
+    if left.keys() != right.keys():
+        raise ValueError('消息 ID 不匹配')
+    return {key: right[key[-1] if isinstance(key, tuple) else key] for key in reference}
+
+
 def compare(reference, predictions):
-    if reference.keys() != predictions.keys():
-        raise ValueError('ID mismatch')
+    predictions = align(reference, predictions)
     pairs = []
     for key, item in reference.items():
         if item['reference'] not in CLASSES:
@@ -89,12 +117,8 @@ if __name__ == '__main__':
         ref = index(csv.DictReader(f))
     selected = [k for k in ref if args.split == 'all' or ref[k]['split'] == args.split]
     if args.messages:
-        from datetime import datetime
-        from sentiscope.messages import CN
-        raw = index(read(args.messages))
-        if raw.keys() != ref.keys():
-            raise ValueError('message ID mismatch')
-        days = [datetime.fromisoformat(raw[k]['published_at']).astimezone(CN).date() for k in selected]
+        raw = align(ref, index(read(args.messages)))
+        days = [cn_day(raw[k]['published_at']) for k in selected]
     for path in args.labels:
         results = dict(zip(ref, compare(ref, index(read(path)))))
         pairs = [results[k] for k in selected]

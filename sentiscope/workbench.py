@@ -9,11 +9,11 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from sentiscope.analysis.sentiment import post
-from sentiscope.analysis.workflow import analyze_target
+from sentiscope.analysis.workflow import analyze_target, fork_run
 from sentiscope.collection import feed
 from sentiscope.collection.session import BASE, wait_for_login, logged_in, sync_playwright
 from sentiscope.collection.xueqiu import stock
-from sentiscope.messages import CN, read, write
+from sentiscope.messages import CN, cn_range, read, write
 from sentiscope.providers.settings import Provider, select
 from sentiscope.discussion import execute, freeze
 
@@ -114,10 +114,10 @@ def analyze(code,settings,mode,threads,notify,resume=None):
     provider,key,token=settings
     notify('验证模型服务')
     select(provider.models(key),provider.model)
-    out=resume or HOME/'runs'/(code+'_'+datetime.now(CN).strftime('%Y%m%d_%H%M%S_%f'))
+    out=fork_run(resume) if resume else HOME/'runs'/(code+'_'+datetime.now(CN).strftime('%Y%m%d_%H%M%S_%f'))
     out.mkdir(exist_ok=True,parents=True)
     if resume:
-        rows=list(read(out/'messages.jsonl'))
+        rows=list(read(resume/'messages.jsonl'))
     else:
         notify('正在打开专用 Edge，首次使用请登录雪球')
         rows=collect(code,out,threads)
@@ -125,15 +125,14 @@ def analyze(code,settings,mode,threads,notify,resume=None):
         market.mkdir(exist_ok=True, parents=True)
         if not token:
             return
-        dates=[datetime.fromisoformat(x['published_at']).date() for x in rows]
         try:
             notify('同步行情')
-            fetch(code,min(dates),max(dates),market/(code+'_'+out.name+'.jsonl'),token)
+            fetch(code,*cn_range(rows),market/(code+'_'+out.name+'.jsonl'),token)
         except (ValueError,RuntimeError,OSError):
             notify('行情暂不可用，继续生成报告')
     def review_policy(out):
         notify('正在复核证据与研究结论')
         execute(out,freeze(out),provider,key,mode=mode)
     return analyze_target(code, rows, out, HOME/'labels.db', HOME/'market',
-        provider=provider, key=key, resume=bool(resume), prices=market_policy,
+        provider=provider, key=key, label_source=(resume/'labels.jsonl') if resume else None, prices=market_policy,
         review=None if mode=='off' else review_policy, notify=notify)

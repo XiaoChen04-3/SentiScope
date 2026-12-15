@@ -29,8 +29,10 @@ class ReportTests(unittest.TestCase):
     def test_open_optional(self):
         with tempfile.TemporaryDirectory() as tmp, patch("webbrowser.open") as show:
             folder = Path(tmp)
-            args = ["sentiscope", "BK0088", "--resume", tmp, "--offline"]
-            (folder / "messages.jsonl").write_text(json.dumps(dict(
+            source = folder/'source'
+            source.mkdir()
+            args = ["sentiscope", "BK0088", "--resume", str(source), "--offline"]
+            (source / "messages.jsonl").write_text(json.dumps(dict(
                 symbol="BK0088", message_id="1", message_type="post", root_id="1",
                 text="demo", published_at="2026-12-12T08:30:00+08:00")), "utf8")
             with patch("sys.argv", args):
@@ -38,4 +40,7 @@ class ReportTests(unittest.TestCase):
                 show.assert_not_called()
             with patch("sys.argv", args+["--open"]):
                 main()
-            show.assert_called_once_with((folder / "index.html").resolve().as_uri())
+            pages = list(folder.glob('replay-*/index.html'))
+            self.assertEqual(len(pages), 2)
+            self.assertIn(show.call_args.args[0], [p.resolve().as_uri() for p in pages])
+            self.assertFalse((folder/'index.html').exists())

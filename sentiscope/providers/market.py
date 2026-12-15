@@ -8,7 +8,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import requests
-from sentiscope.messages import CN, read, write
+from sentiscope.messages import CN, cn_datetime, cn_day, read, write
 
 FIELDS='ts_code,trade_date,open,high,low,close,pre_close,pct_chg'
 URL='https://api.tushare.pro'
@@ -88,6 +88,7 @@ def download(codes,start,end,folder,refresh=False):
     return failed
 
 def join_daily(out,folder,cutoff):
+    cutoff=cn_datetime(cutoff)
     with (out/'by_day.csv').open(encoding='utf-8-sig',newline='') as f:
         days=[r for r in csv.DictReader(f) if r['horizon']=='stance']
     index={}
@@ -102,7 +103,7 @@ def join_daily(out,folder,cutoff):
         try:api,ts,kind=series(code)
         except ValueError:api,ts,kind='','','未配置'
         p=index.get((code,day))
-        date_cn=date.fromisoformat(day)
+        date_cn=cn_day(day)
         status='有日线'
         if date_cn>cutoff.date() or (date_cn==cutoff.date() and cutoff.hour<18):
             p=None
