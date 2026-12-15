@@ -18,7 +18,8 @@ class Desktop(unittest.TestCase):
             row=w.post(dict(id=2,time_cn='2026-12-10T10:00:00+08:00',
                 symbol='SH601318',symbol_name='中国平安',text='平安值得长期持有'))
             settings=(Provider(GO,DEFAULT),'test-token','')
-            result={0:dict(sentiment='积极',evidence='值得长期持有',price='无',action='无',action_time='无')}
+            result={0:dict(sentiment='积极',evidence='值得长期持有',price='无',price_quote='',
+                           action='无',action_time='无',action_quote='')}
             with patch.object(w,'collect',return_value=[row]) as collect, \
                     patch.object(Provider,'models',return_value=[DEFAULT]), \
                     patch('sentiscope.providers.opencode.request',return_value=(result,0)) as request:

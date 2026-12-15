@@ -28,7 +28,8 @@ class Review(unittest.TestCase):
             r['author_key']='a' if s=='积极' else 'b'
             self.rows.append(r)
             labels.append(dict(symbol=r['symbol'],message_id=str(i),namespace='post',
-                sentiment=s, evidence=r['text'],rules='demo',
+                sentiment=s, evidence=r['text'],rules='demo',action='无',action_time='无',
+                action_quote='',price='无',price_quote='',
                 input_hash=digest('demo'+json.dumps(payload(r,{}),ensure_ascii=False))))
         write(self.path/'messages.jsonl',self.rows)
         write(self.path/'labels.jsonl',labels)

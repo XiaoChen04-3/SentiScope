@@ -56,7 +56,8 @@ def main():
     name = resolve(code, rows, online=not args.offline)
     for row in rows:
         row["symbol_name"] = name
-    write(file, rows)
+    if not args.resume:
+        write(file, rows)
     Path('.work').mkdir(exist_ok=True)
     db = connect('.work/sentiment.db')
     try:

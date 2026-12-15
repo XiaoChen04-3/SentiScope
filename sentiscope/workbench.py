@@ -125,7 +125,8 @@ def analyze(code,settings,mode,threads,notify,resume=None):
     name=resolve(code,rows,online=True)
     for r in rows:
         r['symbol_name']=name
-    write(out/'messages.jsonl',rows)
+    if not resume:
+        write(out/'messages.jsonl',rows)
     notify(f'正在标注 {name} · {len(rows)} 条发言')
     db=connect(HOME/'labels.db')
     try:

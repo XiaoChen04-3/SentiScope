@@ -37,10 +37,13 @@ class Workflow(unittest.TestCase):
     def test_cache(self):
         db=connect(':memory:')
         self.addCleanup(db.close)
-        result=dict(sentiment='积极',evidence='上涨',action='无',action_time='无')
+        result=dict(sentiment='积极',evidence='上涨',action='无',action_time='无',
+                    action_quote='',price='无',price_quote='')
         with patch.dict(os.environ,OPENCODE_API_KEY='dummy'),patch('sentiscope.providers.opencode.request',return_value=({0:result},0)) as req:
-            for text in ['白酒上涨','白酒上涨','白酒上涨了']:
-                annotate([dict(self.root,text=text)],db,self.out)
+            for i,text in enumerate(['白酒上涨','白酒上涨','白酒上涨了']):
+                folder=self.out/str(i)
+                folder.mkdir()
+                annotate([dict(self.root,text=text)],db,folder)
             self.assertEqual(req.call_count,2)
     def test_gap(self):
         data=[dict(self.root,sentiment='混合'),dict(self.root,sentiment='积极'),dict(self.root,sentiment='消极',published_at='2026-12-12T12:00:00+08:00')]

@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from statistics import mean
 
-from sentiscope.analysis.sentiment import uid, payload
+from sentiscope.analysis.sentiment import uid, payload, validate_label
 from sentiscope.messages import CN, digest, read
 from sentiscope.providers.instruments import resolve
 from sentiscope.reporting.report import summary, stats
@@ -47,6 +47,8 @@ def freeze(folder, cutoff=None, threshold=.5):
         item = payload(dict(row,symbol_name=name), lookup)
         if label.get('input_hash') != digest(label['rules']+json.dumps(item,ensure_ascii=False)):
             raise ValueError('原文或规则与标签摘要不符')
+        if label.get('sentiment') != '待处理' and not validate_label(label, item):
+            raise ValueError('标签枚举、引文、行为时间或标签摘要无效')
         body = item[-1]
         q = label.get('evidence') or ''
         if label['sentiment'] == '待处理' or (label['sentiment'] in ('积极','消极','中性','混合') and not q) or any(

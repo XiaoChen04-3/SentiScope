@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from sentiscope.analysis.snapshot import freeze, fingerprint
-from sentiscope.messages import read, redact
+from sentiscope.messages import atomic_path, read, redact
 from sentiscope.providers import settings, opencode
 
 QUESTION = '样本中的投资态度有何变化？这些变化是否持续，结论适用于什么范围？'
@@ -197,22 +197,29 @@ def publish(dest,snap,result):
     from sentiscope.reporting.discussion import render
     name = result['mode']+'-'+fingerprint([r['cache'] for r in result['turns'].values()])
     page=dest/(name+'.html')
-    append(dest/'runs.jsonl',dict(snapshot_id=snap['snapshot_id'],claim_id=result['claim_id'],
-           previous=result['previous'],status=result['status'],page=page.name,calls=result['calls'],
-           mode=result['mode'],failed=result.get('failed_stage'),stages=[v['cache'] for v in result['turns'].values()]))
-    render(page,snap,result)
+    try:
+        with atomic_path(page) as temp:
+            render(temp,snap,result)
+        append(dest/'runs.jsonl',dict(snapshot_id=snap['snapshot_id'],claim_id=result['claim_id'],
+               previous=result['previous'],status=result['status'],page=page.name,calls=result['calls'],
+               mode=result['mode'],failed=result.get('failed_stage'),stages=[v['cache'] for v in result['turns'].values()]))
+        root = dest.parents[2]
+        report = root/'index.html'
+        if report.exists() and not snap['cutoff']:
+            html = report.read_text('utf8')
+            link = '<a href="'+page.relative_to(root).as_posix()+'">研究讨论 · '+result['status']+'</a>'
+            html = re.sub(r'<a href="discussion/[^"]+">研究讨论 · [^<]*</a>', '', html, count=1)
+            if '<footer>' in html:
+                with atomic_path(report) as temp:
+                    temp.write_text(html.replace('<footer>', '<footer>'+link, 1),'utf8')
+    except OSError as exc:
+        # Keep diagnostics separate from the list of successfully rendered pages.
+        try:
+            append(dest/'publish-errors.jsonl', dict(page=page.name, error=type(exc).__name__))
+        except OSError:
+            pass
+        raise
     result['page']=str(page)
-    root = dest.parents[2]
-    report = root/'index.html'
-    if report.exists() and not snap['cutoff']:
-        html = report.read_text('utf8')
-        link = '<a href="'+page.relative_to(root).as_posix()+'">研究讨论 · '+result['status']+'</a>'
-        html = re.sub(r'<a href="discussion/[^"]+">研究讨论 · [^<]*</a>', '', html, count=1)
-        if '<footer>' in html:
-            html = html.replace('<footer>', '<footer>'+link, 1)
-            temp = report.with_suffix('.html.tmp')
-            temp.write_text(html,'utf8')
-            temp.replace(report)
     print(result['status'],result.get('error',''),result['calls'],page)
     return result
 

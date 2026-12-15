@@ -1,5 +1,8 @@
 """Canonical, versioned discussion inputs. Only normalized text is sent for inference."""
 import csv, json, re, hashlib
+import os
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from collections import defaultdict
@@ -11,12 +14,24 @@ TAG=re.compile(r'\$([^$\n()]{1,20})\(((?:SH|SZ|BJ)\d{6}|BK\d{4})\)\$',re.I)
 def digest(s):
     return hashlib.sha256(s.encode()).hexdigest()[:24]
 
+@contextmanager
+def atomic_path(path):
+    """Replace a file only after a complete sibling has been written."""
+    fd, name = tempfile.mkstemp(prefix='.ss-', suffix='.tmp', dir=path.parent)
+    os.close(fd)
+    temp = Path(name)
+    try:
+        yield temp
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def write(path,rows):
-    tmp=path.with_suffix('.tmp')
-    with tmp.open('w',encoding='utf8') as f:
-        for row in rows:
-            f.write(json.dumps(row,ensure_ascii=False)+'\n')
-    tmp.replace(path)
+    with atomic_path(path) as tmp:
+        with tmp.open('w',encoding='utf8') as f:
+            for row in rows:
+                f.write(json.dumps(row,ensure_ascii=False)+'\n')
 
 def read(path):
     with path.open(encoding='utf-8-sig') as f:
@@ -101,5 +116,10 @@ def build(files,out,cutoff,clock,focus=None):
     return tasks
 
 def redact(text):
-    text=re.sub(r'https?://[^\s]+|@[^ ：:，,\n]{1,32}|[\w.-]+@[\w.-]+\.\w+|(?<!\d)1[3-9]\d{9}(?!\d)','[隐去]',text)
+    text=re.sub(r'https?://[^\s，。；]+|[\w.+-]+@[\w.-]+\.\w+|@[^ ：:，,\n]{1,32}|(?<!\d)1[3-9]\d{9}(?!\d)','[隐去]',text)
     return re.sub(r'(?:oc_sk_|sk-)[\w-]{12,}','[隐去]',text)
+
+
+def quote_body(text):
+    """Remove only the attribution immediately following a repost separator."""
+    return redact(re.sub(r'^[^:：\n/@]{1,60}[:：][ \t]*', '', text.strip()))
