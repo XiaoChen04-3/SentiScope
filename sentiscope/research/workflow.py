@@ -41,7 +41,7 @@ def prepare(tasks,cache):
     copies=set()
     for r in tasks:
         sig=r['target'],re.sub(r'\s+','',r['text'])
-        label=cache.get(flash.key(r))
+        label=flash.cached_label(cache,r)
         r.update(cluster=None,match=None,stance=None,model=flash.MODEL,prompt=flash.VERSION,
                  model_clipped=False,input_chars=flash.budget([flash.payload(r)]),cache_id=flash.key(r))
         if label:

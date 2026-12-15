@@ -1,5 +1,6 @@
 """Batched OpenCode inference, with validated per-target cache and resumable errors."""
 import getpass, json, os, time, threading
+import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import requests
@@ -104,12 +105,35 @@ def complete(secret, prompt, text, max_tokens=4096, provider=PROVIDER):
         time.sleep(max(5*(retry+1),int(res.headers.get('Retry-After','0'))))
 
 def load_cache(folder):
-    return {x['key']:x['label'] for file in folder.glob('*.jsonl') for x in read(file)}
+    cache = {}
+    for file in folder.glob('*.jsonl'):
+        try:
+            entries = list(read(file))
+            for entry in entries:
+                if not isinstance(entry, dict) or not isinstance(entry.get('key'), str) or not isinstance(entry.get('label'), dict):
+                    raise ValueError('invalid cache entry')
+            for entry in entries:
+                if entry.get('prompt') == VERSION and entry.get('model') == MODEL:
+                    cache[entry['key']] = entry['label']
+        except (OSError, ValueError, TypeError, KeyError):
+            warnings.warn('研究缓存文件损坏，已跳过并保留原文件', RuntimeWarning)
+    return cache
+
+
+def cached_label(cache, task):
+    label = cache.get(key(task))
+    fields = ('relevance','short','long','unspecified','emotion','intent','topic','quote')
+    try:
+        row = [0, *(label[field] for field in fields)]
+        checked = parse(json.dumps(dict(rows=[row]), ensure_ascii=False), [payload(task)]).get(0)
+        return checked if checked == label else None
+    except (TypeError, KeyError, ValueError):
+        return None
 
 def annotate(tasks,folder,size=12,workers=3,limit=None,chars=8000,single=16000):
     folder.mkdir(parents=True,exist_ok=True)
     cache=load_cache(folder)
-    pending={key(t):payload(t) for t in tasks if key(t) not in cache and t['text']}
+    pending={key(t):payload(t) for t in tasks if not cached_label(cache,t) and t['text']}
     work=list(batches(dict(list(pending.items())[:limit]),size,chars,single))
     if not work:return []
     stats=[dict(items=len(keys),chars=budget([pending[k] for k in keys])) for keys in work]
