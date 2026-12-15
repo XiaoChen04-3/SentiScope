@@ -8,14 +8,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from sentiscope.analysis.sentiment import annotate, connect, post
+from sentiscope.analysis.sentiment import post
+from sentiscope.analysis.workflow import analyze_target
 from sentiscope.collection import feed
 from sentiscope.collection.session import BASE, wait_for_login, logged_in, sync_playwright
 from sentiscope.collection.xueqiu import stock
 from sentiscope.messages import CN, read, write
-from sentiscope.providers.instruments import resolve
 from sentiscope.providers.settings import Provider, select
-from sentiscope.reporting.report import render
 from sentiscope.discussion import execute, freeze
 
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home()))/'SentiScope'
@@ -120,30 +119,19 @@ def analyze(code,settings,mode,threads,notify,resume=None):
     else:
         notify('正在打开专用 Edge，首次使用请登录雪球')
         rows=collect(code,out,threads)
-    if not rows or any(r['symbol']!=code for r in rows):
-        raise ValueError('没有匹配的发言')
-    name=resolve(code,rows,online=True)
-    for r in rows:
-        r['symbol_name']=name
-    if not resume:
-        write(out/'messages.jsonl',rows)
-    notify(f'正在标注 {name} · {len(rows)} 条发言')
-    db=connect(HOME/'labels.db')
-    try:
-        data=annotate(rows,db,out,provider=provider,key=key)
-    finally:
-        db.close()
-    market=HOME/'market'
-    market.mkdir(exist_ok=True)
-    if token:
+    def market_policy(code, rows, out, market):
+        market.mkdir(exist_ok=True, parents=True)
+        if not token:
+            return
         dates=[datetime.fromisoformat(x['published_at']).date() for x in rows]
         try:
             notify('同步行情')
             fetch(code,min(dates),max(dates),market/(code+'_'+out.name+'.jsonl'),token)
         except (ValueError,RuntimeError,OSError):
             notify('行情暂不可用，继续生成报告')
-    report=render(data,out,market)
-    if mode!='off':
+    def review_policy(out):
         notify('正在复核证据与研究结论')
         execute(out,freeze(out),provider,key,mode=mode)
-    return report
+    return analyze_target(code, rows, out, HOME/'labels.db', HOME/'market',
+        provider=provider, key=key, resume=bool(resume), prices=market_policy,
+        review=None if mode=='off' else review_policy, notify=notify)

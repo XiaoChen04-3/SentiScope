@@ -3,14 +3,14 @@ import argparse
 from datetime import datetime, date
 from pathlib import Path
 from sentiscope.messages import CN, read, write
-from sentiscope.analysis.sentiment import post, uid, connect, annotate
+from sentiscope.analysis.sentiment import post, uid
+from sentiscope.analysis.workflow import analyze_target
 from sentiscope.collection.crawler import crawl
 from sentiscope.providers import market as prices
 
 
 def main():
     from sentiscope.collection.xueqiu import stock
-    from sentiscope.reporting.report import render
     parser = argparse.ArgumentParser(prog="sentiscope", description=__doc__)
     parser.add_argument('symbol', nargs='?', type=stock)
     parser.add_argument('--input', type=Path, help='重新分析本地 JSONL')
@@ -52,33 +52,23 @@ def main():
         rows = crawl(code, out)
     if not rows:
         raise ValueError('无该标的消息')
-    from sentiscope.providers.instruments import resolve
-    name = resolve(code, rows, online=not args.offline)
-    for row in rows:
-        row["symbol_name"] = name
-    if not args.resume:
-        write(file, rows)
-    Path('.work').mkdir(exist_ok=True)
-    db = connect('.work/sentiment.db')
-    try:
-        data = annotate(rows, db, out, infer=not args.offline, provider=provider, key=key)
-    finally:
-        db.close()
-    folder = Path('market_daily')
-    if not args.offline:
+    def market_policy(code, rows, out, folder):
         days = [date.fromisoformat(r['published_at'][:10]) for r in rows]
         try:
             prices.download([code], min(days), max(days), folder)
         except (ValueError, EOFError) as e:
             print('行情缺失', e)
-    report = render(data, out, folder)
-    if args.discussion != 'off':
+    def review_policy(out):
         from sentiscope.discussion import execute, freeze
         from sentiscope.providers.settings import load
         try:
             execute(out,freeze(out),provider or load(),key,mode=args.discussion,offline=args.offline)
         except (ValueError,OSError) as exc:
             print('讨论未发布',exc)
+    report = analyze_target(code, rows, out, Path('.work/sentiment.db'), Path('market_daily'),
+        provider=provider, key=key, infer=not args.offline, online_name=not args.offline,
+        resume=bool(args.resume), prices=None if args.offline else market_policy,
+        review=None if args.discussion == 'off' else review_policy, notify=print)
     print('离线报告', report.resolve())
     if args.open_report:
         import webbrowser
