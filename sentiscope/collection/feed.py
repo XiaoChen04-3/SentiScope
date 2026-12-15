@@ -3,6 +3,7 @@ import argparse
 import hmac
 import os
 import re
+import secrets
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -11,6 +12,22 @@ from sentiscope.collection.session import Client, Error, sync_playwright, open_s
 from sentiscope.collection.output import append_rows, save_report
 
 ENDPOINT = "/query/v1/symbol/search/status.json"
+
+
+def profile(user):
+    """Keep public counters and the official-account marker, never a full biography."""
+    fans = user.get('followers_count')
+    verified = user.get('verified')
+    description = user.get('verified_description')
+    marker = None
+    if verified is True and isinstance(description, str):
+        description = re.sub(r'\s+', '', description)
+        if not re.search(r'(?:非|不是|不属于|并非).*官方', description):
+            marker = re.search(r'官方[账帐]号|官方发布', description)
+    return dict(followers_count=fans if type(fans) is int and fans >= 0 else None,
+                verified=verified if type(verified) is bool else None,
+                verified_type=user.get('verified_type'),
+                official_marker=marker.group() if marker else None)
 
 
 def query(code, n, count):
@@ -33,6 +50,8 @@ def collect(tab, code, args, folder, start, end):
                   start=start.isoformat() if start else None, end_exclusive=end.isoformat(),
                   requested_pages=args.pages, pages=[], exported=0, stop="运行中")
     seen = set()
+    # Without a configured shared secret, aliases are valid only inside this collection.
+    salt = (os.environ.get("EFUNDS_AUTHOR_KEY") or secrets.token_hex(32)).encode()
     folder.mkdir(parents=True, exist_ok=False)
     print("输出目录",folder,flush=True)
 
@@ -57,9 +76,12 @@ def collect(tab, code, args, folder, start, end):
                     raise ValueError(f"第 {n} 页存在缺少帖子 ID 或发帖时间的记录")
                 row = normalize(code,item)
                 row.pop("nickname",None)
-                uid=(item.get("user") or {}).get("id")
-                salt=os.environ.get("EFUNDS_AUTHOR_KEY")
-                author=hmac.new(salt.encode(),f"xueqiu:{uid}".encode(),"sha256").hexdigest() if salt and uid else None
+                user = item.get('user') or {}
+                uid = user.get('id') or item.get('user_id')
+                author = None
+                if re.fullmatch(r'[1-9][0-9]*', str(uid)):
+                    author = hmac.new(salt, f'xueqiu:{uid}'.encode(), 'sha256').hexdigest()
+                row.update(profile(user))
                 linked=item.get("retweet_status_id")
                 row.update(schema_version=2,source="xueqiu",kind="post",author_key=author,
                            linked_post_id=str(linked) if linked and str(linked)!="0" else None,

@@ -35,6 +35,8 @@ def post(x):
     return dict(source='xueqiu', symbol_name=x.get("symbol_name"), symbol=x['symbol'], message_id=str(x['id']), root_id=str(x['id']),
                 parent_id=None, message_type='post', depth=0, text=(title+'\n'+body).strip() if title and not body.startswith(title) else body,
                 published_at=x['time_cn'], observed_at=x.get('observed_at'), author_key=x.get('author_key'),
+                followers_count=x.get('followers_count'), verified=x.get('verified'),
+                verified_type=x.get('verified_type'), official_marker=x.get('official_marker'),
                 like_count=x.get('like_count'), reply_count=x.get('reply_count'), is_truncated=x.get('truncated'),
                 is_repost=True if x.get('linked_post_id') else None, url=x.get('url'))
 

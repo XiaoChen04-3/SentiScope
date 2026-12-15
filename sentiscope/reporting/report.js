@@ -14,6 +14,33 @@ function add(parent, tag, text = '', cls = '') {
   parent.append(node);
   return node;
 }
+function showAuthorComparison(rows) {
+  const total = rows?.[0];
+  if (!total || !(total.keyed || total.verified_scored || total.fans_scored)) return;
+  get('authorComparison').hidden = false;
+  const table = get('authorScores');
+  const head = add(add(table, 'thead'), 'tr');
+  for (const title of ['日期', '计分', '有作者', '资料齐全', '官方', '高粉长文', '原始 S', '仅降频', '仅排官方', '综合']) {
+    add(head, 'th', title);
+  }
+  const body = add(table, 'tbody');
+  for (const r of rows) {
+    const tr = add(body, 'tr');
+    const values = [
+      r.day, r.scored, r.keyed, r.profile_scored,
+      r.verified_scored ? r.official_scored : '—',
+      r.fans_scored ? r.long_scored : '—',
+      fmt(r.S), fmt(r.keyed ? r.S_sqrt : null),
+      fmt(r.verified_scored ? r.S_no_official : null),
+      fmt(r.keyed || r.verified_scored || r.fans_scored ? r.S_combined : null)
+    ];
+    for (const value of values) {
+      add(tr, 'td', value);
+    }
+  }
+}
+showAuthorComparison(data.author_comparisons);
+
 function button(parent, text, handler, cls) {
   const node = add(parent,'button',text,cls);
   node.onclick = handler;

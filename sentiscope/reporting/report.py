@@ -8,6 +8,7 @@ from sentiscope.messages import CN, cn_datetime, cn_day, read, safe_error
 from sentiscope.collection.xueqiu import safe_csv
 from sentiscope.providers.market import series
 from sentiscope.analysis.timeline import signals, directions, joint
+from sentiscope.analysis.authors import comparisons
 
 
 def table(file, rows):
@@ -68,6 +69,9 @@ def render(rows, out, folder):
         m = markets.get(x['day'], {})
         x.update(ts_code=ts, close=m.get('close'), pct_chg=m.get('pct_chg'))
     table(out/'summary.csv', data)
+    authors = list(comparisons(rows))
+    if authors:
+        table(out/'author_sensitivity.csv', authors)
     table(out/'daily_signals.csv', [dict(symbol=code, **d) for d in data
                                     if d['scope'] == '全部' and d['day'] != '全期'])
     acts = Counter((r.get('action', '待处理'), r.get('action_time', '无'))
@@ -97,7 +101,7 @@ def render(rows, out, folder):
                    model=sorted({r['model'] for r in rows if r.get('model')}),
                    overall=data[0], days=[
                        r for r in data if r['scope'] == '全部' and r['day'] != '全期'],
-                   messages=messages)
+                   messages=messages, author_comparisons=authors)
     template = Path(__file__).with_name('template.html').read_text('utf8')
     for marker, filename in [('__STYLE__', 'style.css'), ('__SCRIPT__', 'report.js')]:
         template = template.replace(marker, Path(

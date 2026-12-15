@@ -39,6 +39,12 @@
   <h2>交易行为核查</h2>
   <p id="actions"></p><div id="actionList"></div>
  </section>
+ <details class="method" id="authorComparison" hidden>
+  <summary>列表净情绪 · 作者降权与官方账号对照</summary>
+  <p class="sub">仅统计列表主帖。按北京时间，同一作者每天有 n 条计分发言，每条权重为 1/√n。官方账号须经认证且说明含官方账号、官方帐号或官方发布。综合列同时排除这些账号，并对粉丝达到 1 万且去除转述后正文达到 1000 字的发言再乘 0.8。</p>
+  <div class="scroll" tabindex="0"><table id="authorScores"></table></div>
+  <p class="sub">表中计数均为发言条数。资料齐全表示已获取认证状态和粉丝数。高粉长文不含已识别的官方发言。综合值只应用有数据支持的调整，缺少对应资料时单项显示“—”。未识别为官方的账号中仍可能包含机构。主指标保持发言等权。</p>
+ </details>
  <details class="method">
   <summary>数据来源与计算方法</summary>
   <div id="scope"></div>

@@ -90,6 +90,9 @@ article p{margin:5px 0}#more{margin:15px auto}button[hidden]{display:none}
 #reading button{display:inline-flex;margin-right:8px}
 .triple{border-top:1px solid var(--line);padding-top:8px;margin-top:9px}
 .scroll,#series{max-height:415px;overflow:auto}
+#authorScores{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
+#authorScores :is(td,th){padding:8px 10px;text-align:right;border-bottom:1px solid #849da333}
+#authorScores tbody tr:first-child{font-weight:700;background:#36aa9712}
 #series{margin-top:16px}
 .labels,.row.head{position:sticky;top:0;background:#f6f8f9;z-index:1;font-size:13px;color:var(--muted)}
 nav{z-index:2}

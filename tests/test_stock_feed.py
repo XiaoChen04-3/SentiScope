@@ -51,6 +51,30 @@ class FeedTests(unittest.TestCase):
                 self.assertEqual([x["id"] for x in csv.DictReader(stream)],["1","2","3"])
             self.assertEqual(len(f.with_suffix(".jsonl").read_text("utf8").splitlines()),3)
 
+    def test_author_metadata(self):
+        from sentiscope.analysis.sentiment import post, payload
+        from sentiscope.messages import read
+
+        def response(path, q):
+            data = self.response(path, q)
+            data['list'][0]['user'] = dict(
+                id=12345, verified=True, verified_type=1,
+                followers_count=10001, verified_description='测试机构官方账号',
+            )
+            return data
+
+        self.fetch.side_effect = response
+        with patch.dict('os.environ', EFUNDS_AUTHOR_KEY=''):
+            run(self.ctx, self.args)
+        rows = [post(x) for x in read(next(self.args.out.glob('*/*.jsonl')))]
+        self.assertEqual(len({r['author_key'] for r in rows}), 1)
+        self.assertEqual(len(rows[0]['author_key']), 64)
+        self.assertEqual(rows[0]['followers_count'], 10001)
+        self.assertEqual(rows[0]['official_marker'], '官方账号')
+        self.assertNotIn('测试机构', str(rows))
+        self.assertNotIn(rows[0]['author_key'], str(payload(rows[0], {})))
+        self.assertNotIn('10001', str(payload(rows[0], {})))
+
     def test_expired(self):
         self.ctx.cookies.side_effect = [self.ok,self.ok,[]]
         with self.assertRaisesRegex(ValueError,"失效"):
