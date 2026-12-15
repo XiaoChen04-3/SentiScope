@@ -123,3 +123,14 @@ def redact(text):
 def quote_body(text):
     """Remove only the attribution immediately following a repost separator."""
     return redact(re.sub(r'^[^:：\n/@]{1,60}[:：][ \t]*', '', text.strip()))
+
+
+def safe_error(value, secrets=()):
+    text = str(value)
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, '[隐去]')
+    text = re.sub(r'(?i)(bearer\s+)[^\s,;]+', r'\1[隐去]', text)
+    text = re.sub(r'(?i)((?:api[_-]?key|token|password|cookie|authorization)\s*[:=]\s*)[^\s,;]+',
+                  r'\1[隐去]', text)
+    return redact(text)

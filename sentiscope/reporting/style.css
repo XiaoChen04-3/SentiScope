@@ -1,5 +1,7 @@
 :root{--ink:#162f3c;--muted:#556d79;--line:#dee6e8;--green:#116558;--red:#bc4932}
 *{box-sizing:border-box}
+html,body,.wrap,section,article,details,.panel{min-width:0;overflow-wrap:anywhere}
+table{max-width:100%}.table-scroll{overflow:auto;max-width:100%}
 body{margin:0;background:#f4f7f7;font:14px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
 .wrap{width:min(1080px,94%);margin:auto}
 .flex,nav strong,button,.filters,#actionList,#legend,.brief{display:flex;align-items:center;gap:9px}

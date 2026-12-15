@@ -4,7 +4,7 @@ import json
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
-from sentiscope.messages import CN, read
+from sentiscope.messages import CN, read, safe_error
 from sentiscope.collection.xueqiu import safe_csv
 from sentiscope.providers.market import series
 from sentiscope.analysis.timeline import signals, directions, joint
@@ -52,6 +52,7 @@ def summary(rows):
 
 
 def render(rows, out, folder):
+    rows = [dict(r, **{k:safe_error(r[k]) for k in ('reason','action_flag') if r.get(k)}) for r in rows]
     code = rows[0]['symbol']
     markets = {}
     try:
@@ -74,7 +75,7 @@ def render(rows, out, folder):
                    for r in rows)
     table(out/'actions.csv', [dict(action=a, time=t, count=n)
           for (a, t), n in acts.most_common()])
-    fields = 'message_id root_id parent_id message_type published_at sentiment evidence action action_time action_flag action_candidate candidate_quote action_quote price price_quote reason text url'.split()
+    fields = 'message_id root_id parent_id message_type published_at sentiment evidence action action_time action_flag action_candidate candidate_quote action_quote price price_quote reason text url is_truncated'.split()
     table(out/'audit.csv', [{k: r.get(k) for k in fields} for r in rows])
     from sentiscope.providers.instruments import resolve
 
@@ -103,6 +104,8 @@ def render(rows, out, folder):
     for marker, filename in [('__STYLE__', 'style.css'), ('__SCRIPT__', 'report.js')]:
         template = template.replace(marker, Path(
             __file__).with_name(filename).read_text('utf8'))
+    for marker, filename in [('__TEXT_HELPERS__', 'text.js'), ('__TEXT_STYLE__', 'text.css')]:
+        template = template.replace(marker, Path(__file__).with_name(filename).read_text('utf8'))
     page = template.replace('__REPORT__', json.dumps(
         payload, ensure_ascii=False).replace('<', r'\u003c'))
     path = out / 'index.html'

@@ -1,0 +1,11 @@
+.preview-content{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+.preview-content.lines-1{-webkit-line-clamp:1}
+.preview-content.lines-2{-webkit-line-clamp:2}
+.preview-content.lines-3{-webkit-line-clamp:3}
+.preview-content.expanded{display:block;-webkit-line-clamp:unset}
+.preview-controls{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:4px 0}
+.preview-controls button,button.copy-text{font-size:12px;padding:3px 8px;color:#116558}
+.copy-status{font-size:12px;color:#556d79}
+.copy-field{position:fixed;left:-10000px;top:0}
+textarea{max-width:100%;width:100%;min-height:5em}
+button:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid #116558;outline-offset:2px}

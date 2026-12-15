@@ -13,6 +13,7 @@ from contextlib import redirect_stdout
 
 from sentiscope import workbench as w
 from sentiscope.providers.settings import GO, DEFAULT, Provider, normalize
+from sentiscope.messages import safe_error
 
 GREEN='#11594e'
 INK='#132f39'
@@ -259,8 +260,12 @@ class App:
                 self.events.put((done,value))
             except Exception as exc:
                 reason=str(exc) if type(exc) in (ValueError,RuntimeError) else type(exc).__name__+' · 请检查网络、Edge 和登录状态'
-                self.events.put((self.status.set,'任务停止 · '+reason[:150]))
+                    self.events.put((self.show_error,safe_error(reason, self.settings[1:] if self.settings else ())))
         threading.Thread(target=worker,daemon=True).start()
+
+    def show_error(self, reason):
+        self.status.set('任务停止 · 请查看错误详情')
+        messagebox.showerror('任务错误详情', reason, parent=self.root)
 
     def poll(self):
         self.root.after(120,self.poll)

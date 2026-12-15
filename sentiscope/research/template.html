@@ -15,6 +15,12 @@ summary{cursor:pointer;color:#216859}a{color:#136a5d}.tag{color:#805320;backgrou
 button{background:#136a5d;border:none;color:white;padding:8px 16px;border-radius:5px;cursor:pointer}
 @media(max-width:620px){.chart{grid-template-columns:54px 1fr;gap:5px;font-size:13px}.chart span:last-child{grid-column:2}.stats>div{min-width:43%;padding:12px;margin-top:4px}section{padding:14px}main{padding:16px}}
 </style>
+<style>
+html,body,main,section,article,header{min-width:0;overflow-wrap:anywhere}
+.table-scroll{max-width:100%;overflow:auto}
+select{min-width:0}
+__TEXT_STYLE__
+</style>
 <main>
 <header><b>efunds　/　观点研究</b><span id="stamp"></span></header>
 <h1>讨论立场与主题回放</h1>
@@ -24,18 +30,20 @@ button{background:#136a5d;border:none;color:white;padding:8px 16px;border-radius
 <section><h2>逐日多空分布</h2><div id="legend" class="legend"></div><div id="chart"></div>
 <small>横条为有效发言中的占比，悬停查看数量。S =（涨 − 跌）/（涨 + 跌 + 观望）。未列出的日期无可用记录。当天未结束的数据仅作描述。</small></section>
 <section id="marketSection"><h2>每日行情与讨论</h2><p id="series"></p>
-<div style="overflow:auto"><table style="width:100%;text-align:right;white-space:nowrap;line-height:2"><thead><tr><th>日期</th><th>有效发言</th><th>所选口径 S</th><th>收盘</th><th>涨跌幅</th><th>状态</th></tr></thead><tbody id="market"></tbody></table></div>
+<div class="table-scroll"><table style="width:100%;text-align:right;white-space:nowrap;line-height:2"><thead><tr><th>日期</th><th>有效发言</th><th>所选口径 S</th><th>收盘</th><th>涨跌幅</th><th>状态</th></tr></thead><tbody id="market"></tbody></table></div>
 <small>按北京时间自然日对照，仅展示有讨论的日期。周末不沿用前收盘，日线仅供回顾。</small></section>
 <section><h2>主题与原文核查</h2><div class="line"><select aria-label="主题" id="topic"></select><select aria-label="方向" id="side"><option value="">全部立场</option><option>涨</option><option>跌</option><option>观望</option><option>未知</option></select><input id="find" placeholder="搜索原文" aria-label="搜索原文"></div><p id="matches"></p><div id="evidence"></div><button id="more">再显示 20 条</button></section>
 <p class="sub">聚类名称取中心样本的模型议题。筛查会把证据薄弱的判断降为未知。标签未经独立人工验收，不能据此判断价格是否合理。</p>
 </main>
 <script type="application/json" id="raw">__PAYLOAD__</script>
+<script>__TEXT_HELPERS__</script>
 <script>
 const $=id=>document.getElementById(id),d=JSON.parse($('raw').textContent),colors=['#c35c44','#178474','#486f9d','#c9d3d5'],sides=['涨','跌','观望','未知'],keys=['bull','bear','neutral','unknown'];
 const txt=(id,s)=>$(id).textContent=s,escapeHTML=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),num=s=>s===''?'—':Number(s).toFixed(3);
 const names=new Map(d.labels.map(r=>[r.target,r.name]));
 for(let r of d.summary.filter(x=>x.horizon==='stance').sort((a,b)=>b.total-a.total))$('target').add(new Option(names.get(r.target)+' · '+r.target+' ('+r.total+')',r.target));
-txt('stamp',d.meta.model+'　/　截点 '+d.meta.cutoff.slice(0,16).replace('T',' '));
+previewText($('stamp'),d.meta.model,1);
+$('stamp').append('　/　截点 '+d.meta.cutoff.slice(0,16).replace('T',' '));
 txt('method',(d.meta.clock==='published'?'按发布时间近似回放，不代表历史时点真实可见。':'按首次观测时间汇总，集中回采会形成采集峰值。')+' 每条有效发言等权，未达到作者和讨论树门槛时不推算覆盖率。');
 $('legend').innerHTML=sides.map((s,i)=>'<span><i style="background:'+colors[i]+'"></i>'+s+'</span>').join('');
 let limit=20;
@@ -49,8 +57,9 @@ function update(reset){
  txt('series',prices.length?prices[0].market+' · '+prices[0].ts_code+' · Tushare':'');
  $('market').innerHTML=prices.map(x=>{
    const day=d.daily.find(y=>pick(y)&&y.day===x.day);
-   return '<tr>'+[x.day,day.n,num(day.S),x.close||'—',x.pct_chg?x.pct_chg+'%':'—',x.status].map(v=>'<td>'+escapeHTML(v)+'</td>').join('')+'</tr>';
+   return '<tr>'+[x.day,day.n,num(day.S),x.close||'—',x.pct_chg?x.pct_chg+'%':'—',x.status].map(v=>'<td data-preview="2">'+escapeHTML(v)+'</td>').join('')+'</tr>';
  }).join('');
+ enhancePreviews($('market'));
  $('chart').innerHTML=d.daily.filter(pick).map(x=>'<div class="chart"><span>'+x.day.slice(5)+'</span><div class="bar">'+keys.map((k,i)=>'<div title="'+sides[i]+' '+x[k]+'" style="background:'+colors[i]+';width:'+100*x[k]/Math.max(1,x.n)+'%"></div>').join('')+'</div><span>'+x.n+' 条　S '+num(x.S)+'</span></div>').join('');
  if(reset){$('topic').replaceChildren(new Option('全部主题',''));for(const t of d.clusters.filter(x=>x.target===code))$('topic').add(new Option(t.cluster+' '+t.topic+' ('+t.size+')',t.cluster));$('find').value='';$('side').value=''}
  show(true)
@@ -59,7 +68,8 @@ function show(reset){
  if(reset)limit=20;
  const h=$('mode').value,rows=d.labels.filter(x=>x.target===$('target').value&&x.state==='有效'&&(!$('topic').value||x.cluster===$('topic').value)&&(!$('side').value||x[h]===$('side').value)&&x.text.includes($('find').value)).reverse();
  txt('matches',rows.length+' 条　'+sides.map(s=>s+' '+rows.filter(x=>x[h]===s).length).join(' · '));
- $('evidence').innerHTML=rows.slice(0,limit).map(r=>'<article><b>'+escapeHTML(r[h])+'　'+escapeHTML(r.topic)+'</b>　'+escapeHTML(r.emotion)+' · '+escapeHTML(r.intent)+'　<small>'+r.at.slice(0,16).replace('T',' ')+' '+r.cluster+'</small><p>'+escapeHTML(r.quote||'未提取连续引文')+'</p>'+(r.review_flags.length?'<small class="tag">'+r.review_flags.join(' · ')+'</small>':'')+'<details><summary>核对列表原文</summary>'+escapeHTML(r.text)+'<br>'+(/^https:\/\/xueqiu\.com\/\d+\/\d+$/.test(d.urls[r.mid])?'<a target="_blank" rel="noreferrer" href="'+d.urls[r.mid]+'">查看原帖</a>':r.mid)+'</details></article>').join('');
+ $('evidence').innerHTML=rows.slice(0,limit).map(r=>'<article><b data-preview="2">'+escapeHTML(r[h]+'　'+r.topic)+'</b>　'+escapeHTML(r.emotion)+' · '+escapeHTML(r.intent)+'　<small>'+escapeHTML(r.at.slice(0,16).replace('T',' ')+' '+r.cluster)+'</small><p data-preview="3">'+escapeHTML(r.quote||'未提取连续引文')+'</p>'+(r.review_flags.length?'<small class="tag">'+escapeHTML(r.review_flags.join(' · '))+'</small>':'')+'<details><summary>核对列表原文'+(r.truncated?' · 来源已截断':'')+'</summary><div data-copy-source style="white-space:pre-wrap">'+escapeHTML(r.text)+'</div><div data-preview="1">'+escapeHTML(r.mid)+'</div>'+(/^https:\/\/xueqiu\.com\/\d+\/\d+$/.test(d.urls[r.mid])?'<a target="_blank" rel="noreferrer" href="'+escapeHTML(d.urls[r.mid])+'">查看原帖</a>':'')+'</details></article>').join('');
+ enhancePreviews($('evidence'));
  $('more').hidden=rows.length<=limit
 }
 $('target').onchange=()=>update(true);$('mode').onchange=()=>update(false);for(const k of ['side','find','topic'])$(k).oninput=()=>show(true);$('more').onclick=()=>{limit+=20;show(false)};update(true)

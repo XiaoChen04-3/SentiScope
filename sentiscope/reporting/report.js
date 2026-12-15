@@ -22,7 +22,7 @@ function button(parent, text, handler, cls) {
 const dayLabel = day => days[0].day.slice(0,4)===days.at(-1).day.slice(0,4) ? day.slice(5) : day;
 const title = data.name + ' · 投资情绪';
 document.title = title + ' | SentiScope';
-get('title').textContent = title;
+previewText(get('title'), title, 2);
 for(const value of ['雪球 · '+data.code,days[0].day+' 至 '+days.at(-1).day+'（北京时间）','列表 '+data.posts+' 条 · 楼内回复 '+data.replies+' 条'])add(get('base'),'span',value);
 get('market').textContent = data.market+' '+data.ts;
 get('score').textContent = fmt(overall.S);
@@ -73,7 +73,8 @@ for (const [label,val] of [['有行为','yes'],['当前买卖','trade'],['持有
 get('scope').textContent = [messages.at(-1),messages[0]].map(r=>r.published_at.slice(0,19).replace('T',' ')).join(' 至 ') +
   '，共 '+overall.total+' 条。无法判断 '+overall.unknown+' 条，无关 '+overall.unrelated+' 条，待处理 '+overall.pending+' 条。'+
   (data.logged?'过滤、计数不符或未结束的线程共 '+data.flags+' 个。':'本地样本，无法验证完整覆盖。');
-get('method').textContent = data.model.join('、')+' 按单一标的判断作者的投资态度、本人行为和价格预期。仅保留当前正文可定位的证据，按语义区分本人观点、转述与行情回顾。';
+previewText(get('method'), data.model.join('、'), 1);
+add(get('method'),'p','按单一标的判断作者的投资态度、本人行为和价格预期。仅保留当前正文可定位的证据，按语义区分本人观点、转述与行情回顾。');
 function matchAction(r,val) {
   if(val==='yes')return hasAction(r);
   if(val==='trade')return isTrade(r);
@@ -108,15 +109,18 @@ function show() {
   list.replaceChildren();
   for(const r of selected.slice(0,limit)){
     const a=add(list,'article');
-    add(a,'div',r.published_at.slice(0,16).replace('T',' ')+'　'+r.message_id,'sub');
+    const meta=add(a,'div',r.published_at.slice(0,16).replace('T',' ')+' · '+r.message_type,'sub');
+    previewText(meta, r.message_id, 1);
     add(a,'strong',r.sentiment+(hasAction(r)?' · '+r.action+'（'+r.action_time+'）':''));
-    if(r.evidence)add(a,'p',r.evidence);
-    if(r.price && r.price!=='无')add(a,'p','预期'+r.price+'　'+(r.price_quote||''));
-    if(r.action_quote)add(a,'p','行为证据　'+r.action_quote);
-    if(r.action_flag || r.reason)add(a,'p',r.action_flag || r.reason,'sub');
+    if(r.evidence)previewText(add(a,'p'),r.evidence,3);
+    if(r.price && r.price!=='无')previewText(add(a,'p','预期 '+r.price+'　'),r.price_quote||'',3);
+    if(r.action_quote)previewText(add(a,'p','行为证据　'),r.action_quote,3);
+    if(r.action_flag || r.reason)previewText(add(a,'p','','sub'),r.action_flag || r.reason,2);
     const detail=add(a,'details');
-    add(detail,'summary','查看原文');
-    detail.append(document.createTextNode(r.text));
+    add(detail,'summary',r.is_truncated ? '查看原文 · 来源已截断' : '查看原文');
+    add(detail,'div',r.text,'original-text');
+    copyTextButton(detail,r.text);
+    if(r.url)previewText(add(detail,'div'),r.url,1);
     if(/^https:\/\/xueqiu\.com\/\d+\/\d+$/.test(r.url)){
       const link=add(a,'a','雪球原帖');
       Object.assign(link,{href:r.url,target:'_blank',rel:'noreferrer'});

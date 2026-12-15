@@ -2,7 +2,7 @@
 import argparse
 from datetime import datetime, date
 from pathlib import Path
-from sentiscope.messages import CN, read, write
+from sentiscope.messages import CN, read, safe_error
 from sentiscope.analysis.sentiment import post, uid
 from sentiscope.analysis.workflow import analyze_target
 from sentiscope.collection.crawler import crawl
@@ -57,14 +57,14 @@ def main():
         try:
             prices.download([code], min(days), max(days), folder)
         except (ValueError, EOFError) as e:
-            print('行情缺失', e)
+            print('行情缺失', safe_error(e))
     def review_policy(out):
         from sentiscope.discussion import execute, freeze
         from sentiscope.providers.settings import load
         try:
             execute(out,freeze(out),provider or load(),key,mode=args.discussion,offline=args.offline)
         except (ValueError,OSError) as exc:
-            print('讨论未发布',exc)
+            print('讨论未发布',safe_error(exc, (key,)))
     report = analyze_target(code, rows, out, Path('.work/sentiment.db'), Path('market_daily'),
         provider=provider, key=key, infer=not args.offline, online_name=not args.offline,
         resume=bool(args.resume), prices=None if args.offline else market_policy,

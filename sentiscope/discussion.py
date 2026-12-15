@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from sentiscope.analysis.snapshot import freeze, fingerprint
-from sentiscope.messages import atomic_path, read, redact
+from sentiscope.messages import atomic_path, read, redact, safe_error
 from sentiscope.providers import settings, opencode
 
 QUESTION = '样本中的投资态度有何变化？这些变化是否持续，结论适用于什么范围？'
@@ -163,7 +163,7 @@ def execute(folder, snap, provider, key=None, mode='single', question=None, budg
                            metric_ids=answer['metric_ids'],evidence_ids=answer['support_ids']+answer['counter_ids'])
                 turns[stage]=entry
             except (RuntimeError,ValueError,KeyError,TypeError,IndexError) as e:
-                reason=str(e) if type(e) in (RuntimeError,ValueError) else '结构错误'
+                reason=safe_error(e, (key,)) if type(e) in (RuntimeError,ValueError) else '结构错误'
                 result['error']=reason
                 entry=dict(meta,status='失败',error=reason)
             entry.update(seconds=round(time.monotonic()-start,3),retry=attempt,
