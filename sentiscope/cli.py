@@ -18,7 +18,15 @@ def main():
     parser.add_argument('--offline', action='store_true', help='仅使用本地消息、标签和行情')
     parser.add_argument('--open', dest='open_report',
                         action='store_true', help='生成后用默认浏览器打开报告')
+    parser.add_argument('--discussion', choices=['off','single','independent','debate'], default='single',
+                        help='统计完成后的研究分析，默认单次分析，off 仅生成统计')
     args = parser.parse_args()
+    provider = key = None
+    if not args.offline:
+        from sentiscope.providers.settings import load, discover
+        provider = load()
+        key = provider.secret()
+        provider = discover(provider, key)
     code = args.symbol or stock(input('股票或板块代码：'))
     if args.input and args.resume:
         parser.error('输入和恢复不能同时使用')
@@ -44,11 +52,15 @@ def main():
         rows = crawl(code, out)
     if not rows:
         raise ValueError('无该标的消息')
+    from sentiscope.providers.instruments import resolve
+    name = resolve(code, rows, online=not args.offline)
+    for row in rows:
+        row["symbol_name"] = name
     write(file, rows)
     Path('.work').mkdir(exist_ok=True)
     db = connect('.work/sentiment.db')
     try:
-        data = annotate(rows, db, out, infer=not args.offline)
+        data = annotate(rows, db, out, infer=not args.offline, provider=provider, key=key)
     finally:
         db.close()
     folder = Path('market_daily')
@@ -59,6 +71,13 @@ def main():
         except (ValueError, EOFError) as e:
             print('行情缺失', e)
     report = render(data, out, folder)
+    if args.discussion != 'off':
+        from sentiscope.discussion import execute, freeze
+        from sentiscope.providers.settings import load
+        try:
+            execute(out,freeze(out),provider or load(),key,mode=args.discussion,offline=args.offline)
+        except (ValueError,OSError) as exc:
+            print('讨论未发布',exc)
     print('离线报告', report.resolve())
     if args.open_report:
         import webbrowser

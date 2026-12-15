@@ -48,8 +48,16 @@ class Workflow(unittest.TestCase):
         self.assertEqual((a['S'],a['identified'],a['scored'],b['S'],c['delta']),(0,3,2,1,None))
         self.assertIsNone(stats(data[:1])['S'])
     def test_action(self):
-        v=dict(symbol='BK0088',action='买入',action_time='当前',action_quote='可以买入')
-        filter_action(v,'建议可以买入')
-        self.assertEqual(v['action'],'无')
+        text='白酒前景暗淡，如果回调我再添两手'
+        row=[0,'消极','前景暗淡','加仓','条件','如果回调我再添两手','无','']
+        msg=dict(self.root,text=text)
+        result=parse(json.dumps(dict(rows=[row])),[payload(msg,{})])
+        db=connect(':memory:')
+        self.addCleanup(db.close)
+        with patch.dict(os.environ,OPENCODE_API_KEY='dummy'),patch.object(flash,'request',return_value=(result,0)) as req:
+            v=annotate([msg],db,self.out)[0]
+            req.assert_called_once()
+        self.assertEqual((v['sentiment'],v['action'],v['action_time']),('消极','加仓','条件'))
+        self.assertFalse(parse(json.dumps(dict(rows=[row])),[payload(dict(msg,text=text.replace('，','//@')),{})]))
     def test_long(self):
         self.assertEqual(list(batches({'a':['长'*17000],'b':['长'*9000],'c':['短']})),[['b'],['c']])

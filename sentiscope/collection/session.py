@@ -34,10 +34,12 @@ def open_stock(tab, code):
     response = tab.goto(BASE + "/S/" + code, wait_until="domcontentloaded")
     if not response or response.status != 200:
         raise ValueError(f"股票页面访问失败 HTTP {response.status if response else 'NA'}")
+    from sentiscope.providers.instruments import from_title
     loc = urlsplit(tab.url)
     if (loc.scheme != "https" or loc.hostname not in {"www.xueqiu.com","xueqiu.com"}
             or loc.path.rstrip("/") != "/S/"+code or code not in tab.title()):
         raise ValueError("未进入目标个股页，请检查访问状态")
+    return from_title(code, tab.title())
 
 
 class Client:

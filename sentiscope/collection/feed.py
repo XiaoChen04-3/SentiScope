@@ -40,7 +40,8 @@ def collect(tab, code, args, folder, start, end):
         save_report(folder,report)
 
     try:
-        open_stock(tab,code)
+        name = open_stock(tab,code)
+        report["symbol_name"] = name if isinstance(name,str) else None
         client = Client(tab)
         for n in range(args.page,args.page+args.pages):
             report["last_requested_page"] = n
@@ -71,7 +72,7 @@ def collect(tab, code, args, folder, start, end):
                 seen.add(row["id"])
                 if (start and t < start) or t >= end:
                     continue
-                row.update(page=n,observed_at=observed,truncated=item.get("truncated"),
+                row.update(symbol_name=report["symbol_name"],page=n,observed_at=observed,truncated=item.get("truncated"),
                            text_source="text" if item.get("text") else "description" if item.get("description") else None)
                 rows.append(row)
             if len(seen)==old:

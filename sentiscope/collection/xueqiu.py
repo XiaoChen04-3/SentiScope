@@ -47,8 +47,8 @@ def clean(value):
 
 def symbol(value):
     value = value.strip().upper()
-    if re.fullmatch(r"[603]\d{5}", value):
-        value = ("SH" if value.startswith("6") else "SZ") + value
+    if re.fullmatch(r"[60153]\d{5}", value):
+        value = ("SH" if value.startswith(("6","5")) else "SZ") + value
     if not re.fullmatch(r"(SH|SZ|BJ)\d{6}", value):
         raise argparse.ArgumentTypeError("请输入带市场前缀的代码，如 SH600009、SZ000001、BJ920001")
     return value

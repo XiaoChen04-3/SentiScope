@@ -5,7 +5,7 @@ from pathlib import Path
 from collections import defaultdict
 
 CN=timezone(timedelta(hours=8))
-NAMES={'SH601166':'兴业银行','BK0088':'白酒板块','SH600519':'贵州茅台','SZ300750':'宁德时代'}
+from sentiscope.providers.instruments import resolve
 TAG=re.compile(r'\$([^$\n()]{1,20})\(((?:SH|SZ|BJ)\d{6}|BK\d{4})\)\$',re.I)
 
 def digest(s):
@@ -88,9 +88,10 @@ def build(files,out,cutoff,clock,focus=None):
     write(out/'trace.jsonl',links.values())
     write(out/'snapshots.jsonl',counts.values())
     targets=defaultdict(dict)
+    names={code:resolve(code,versions.values()) for code in {c for _,c in links}}
     for link in links.values():
         vid,code=link['version'],link['entry']
-        targets[vid][code]=[NAMES.get(code,code),'entry']
+        targets[vid][code]=[names[code],'entry']
     tasks=[]
     for rec in sorted(latest.values(),key=lambda r:(r['at'],r['mid'])):
         vid=rec['version']

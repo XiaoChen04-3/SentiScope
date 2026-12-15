@@ -7,6 +7,7 @@ from pathlib import Path
 from sentiscope.messages import CN, read
 from sentiscope.collection.xueqiu import safe_csv
 from sentiscope.providers.market import series
+from sentiscope.analysis.timeline import signals, directions, joint
 
 
 def table(file, rows):
@@ -22,7 +23,7 @@ def stats(data):
     p, n, z, m = [c[k] for k in ('积极', '消极', '中性', '混合')]
     k = p+n+z
     s = (p-n)/k if k else None
-    return dict(total=len(data), positive=p, negative=n, neutral=z, mixed=m, unknown=c['无法判断'],
+    return dict(**signals(data), total=len(data), positive=p, negative=n, neutral=z, mixed=m, unknown=c['无法判断'],
                 unrelated=c['无关'], pending=c['待处理'], identified=k+m, scored=k,
                 coverage=round((k+m)/len(data), 5), score_coverage=round(k/len(data), 5),
                 S=round(s, 6) if k else None, variance=round((p+n)/k-s*s, 6) if k else None,
@@ -67,13 +68,15 @@ def render(rows, out, folder):
         m = markets.get(x['day'], {})
         x.update(ts_code=ts, close=m.get('close'), pct_chg=m.get('pct_chg'))
     table(out/'summary.csv', data)
+    table(out/'daily_signals.csv', [dict(symbol=code, **d) for d in data
+                                    if d['scope'] == '全部' and d['day'] != '全期'])
     acts = Counter((r.get('action', '待处理'), r.get('action_time', '无'))
                    for r in rows)
     table(out/'actions.csv', [dict(action=a, time=t, count=n)
           for (a, t), n in acts.most_common()])
     fields = 'message_id root_id parent_id message_type published_at sentiment evidence action action_time action_flag action_candidate candidate_quote action_quote price price_quote reason text url'.split()
     table(out/'audit.csv', [{k: r.get(k) for k in fields} for r in rows])
-    from sentiscope.messages import NAMES
+    from sentiscope.providers.instruments import resolve
 
     logs = out / 'report.json'
     threads = json.loads(logs.read_text('utf8')).get(
@@ -86,8 +89,11 @@ def render(rows, out, folder):
         r['published_at']).astimezone(CN).isoformat(timespec='seconds')
     messages = [{**{k: r.get(k) for k in fields},
                  'published_at': stamp(r)} for r in rows]
+    table(out/'joint.csv', joint(dict(day=r['published_at'][:10], **r) for r in messages))
+    for r in messages:
+        r['signs'] = directions(r)
     messages.sort(key=lambda r: r['published_at'], reverse=True)
-    payload = dict(code=code, name=NAMES.get(code, code), market=name, ts=ts,
+    payload = dict(code=code, name=resolve(code, rows), market=name, ts=ts,
                    posts=posts, replies=len(rows)-posts, flags=flags, logged=bool(threads),
                    model=sorted({r['model'] for r in rows if r.get('model')}),
                    overall=data[0], days=[
