@@ -1,8 +1,8 @@
 import unittest,tempfile,json
 from unittest.mock import Mock,patch
-from sentiment import *
-from pipeline import expand
-from summary_v3 import summary,stats,render
+from sentiscope.analysis.sentiment import *
+from sentiscope.collection.crawler import expand
+from sentiscope.reporting.report import summary,stats,render
 
 class Workflow(unittest.TestCase):
     def setUp(self):
@@ -38,7 +38,7 @@ class Workflow(unittest.TestCase):
         db=connect(':memory:')
         self.addCleanup(db.close)
         result=dict(sentiment='积极',evidence='上涨',action='无',action_time='无')
-        with patch.dict(os.environ,OPENCODE_API_KEY='dummy'),patch('flash.request',return_value=({0:result},0)) as req:
+        with patch.dict(os.environ,OPENCODE_API_KEY='dummy'),patch('sentiscope.providers.opencode.request',return_value=({0:result},0)) as req:
             for text in ['白酒上涨','白酒上涨','白酒上涨了']:
                 annotate([dict(self.root,text=text)],db,self.out)
             self.assertEqual(req.call_count,2)

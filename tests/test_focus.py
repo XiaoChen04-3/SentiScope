@@ -3,8 +3,9 @@ from unittest.mock import patch
 from tempfile import TemporaryDirectory
 from datetime import date,datetime
 from pathlib import Path
-import flash, prices
-from pool import write,build,CN
+import sentiscope.providers.opencode as flash
+import sentiscope.providers.market as prices
+from sentiscope.messages import write,build,CN
 
 class FocusTests(unittest.TestCase):
     def test_focus(self):
@@ -28,14 +29,14 @@ class FocusTests(unittest.TestCase):
         self.assertEqual(list(flash.batches(data,10,n-1,m)),[[k] for k in data])
 
     def test_oversize_offline(self):
-        with TemporaryDirectory() as td,patch('flash.request') as request:
+        with TemporaryDirectory() as td,patch('sentiscope.providers.opencode.request') as request:
             t=dict(target='BK0088',name='白酒',text='酒'*16001)
             self.assertEqual(flash.annotate([t],Path(td)),[])
             request.assert_not_called()
 
     def test_market(self):
         self.assertEqual(prices.series('SH601166')[:2],('daily','601166.SH'))
-        with TemporaryDirectory() as td,patch('prices.requests.post') as post:
+        with TemporaryDirectory() as td,patch('sentiscope.providers.market.requests.post') as post:
             out=Path(td)
             f=out/'BK0088_2026-12-07_2026-12-14.jsonl'
             write(f,[dict(target='BK0088',ts_code='399997.SZ',date='2026-12-11',close=100,pct_chg=-1)])
@@ -48,8 +49,8 @@ class FocusTests(unittest.TestCase):
             self.assertEqual([r['status'] for r in rows],['有日线','周末','当日未结束'])
 
     def test_rate_limit(self):
-        with TemporaryDirectory() as td,patch('prices.getpass.getpass',return_value='dummy'),patch(
-            'prices.fetch',side_effect=RuntimeError('HTTP 429')) as fetch:
+        with TemporaryDirectory() as td,patch('sentiscope.providers.market.getpass.getpass',return_value='dummy'),patch(
+            'sentiscope.providers.market.fetch',side_effect=RuntimeError('HTTP 429')) as fetch:
             self.assertTrue(prices.download(['BK0088','SH601166'],date(2026,12,7),date(2026,12,14),Path(td)))
             self.assertEqual(fetch.call_count,1)
 

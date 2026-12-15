@@ -1,14 +1,20 @@
-# Only publish source, templates, tests and the synthetic example.
 /*
 !/.gitignore
 !/.gitattributes
 !/README.md
 !/LICENSE
-!/*.py
+!/pipeline.py
 !/requirements*.txt
 !/run_stock_feed.cmd
-!/report_template.html
-!/v3.html
+!/sentiscope/
+!/tests/
 !/examples/
 /examples/*
 !/examples/demo.jsonl
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.db*
+*.jsonl
+!/examples/demo.jsonl
+.env*

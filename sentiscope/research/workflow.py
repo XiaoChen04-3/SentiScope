@@ -5,9 +5,11 @@ from pathlib import Path
 from collections import Counter
 import numpy as np
 import jieba
-import flash,topics,prices
-from pool import CN,build,read,write,timestamp,digest,TAG
-from metrics import group,metrics,summary,overall,windows
+import sentiscope.providers.opencode as flash
+import sentiscope.research.topics as topics
+import sentiscope.providers.market as prices
+from sentiscope.messages import CN,build,read,write,timestamp,digest,TAG
+from sentiscope.research.metrics import group,metrics,summary,overall,windows
 
 def csvfile(out,name,rows):
     rows=list(rows)
@@ -136,7 +138,7 @@ def analyze(args):
     csvfile(out,'audit',review)
     csvfile(out,'review_100',[dict(**r,human_stance='',notes='') for r in
             sorted(review,key=lambda x:digest(x['version']+x['target']))[:100]])
-    from report_view import render
+    from sentiscope.research.viewer import render
     metadata=dict(cutoff=cutoff.isoformat(),clock=args.clock,model=flash.MODEL,prompt=flash.VERSION,
         focus=args.target,batch_size=args.batch,batch_chars=args.batch_chars,single_chars=args.single_chars,batches=batches,
         topic_threshold=args.threshold,encoder=topics.BASE,targets=len(tasks),messages=len(set(r['mid'] for r in tasks)),

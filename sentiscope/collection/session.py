@@ -1,10 +1,7 @@
 """Shared, rate-limited browser transport and Xueqiu login lifecycle."""
-import sys
 import time
-from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / ".work" / "xq_lib"))
 from playwright.sync_api import sync_playwright, Error
 
 BASE = "https://www.xueqiu.com"

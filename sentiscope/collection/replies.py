@@ -9,9 +9,9 @@ import os
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
-from xueqiu import clean, symbol, safe_csv, CST
+from sentiscope.collection.xueqiu import clean, symbol, safe_csv, CST
 
-from feed_session import Client, Error, sync_playwright
+from sentiscope.collection.session import Client, Error, sync_playwright
 
 
 def posts(client, args):

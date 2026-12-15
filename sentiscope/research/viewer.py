@@ -1,7 +1,7 @@
 """Create a self-contained research viewer from audited tables."""
 import csv,json,sys,hashlib
 from pathlib import Path
-from pool import read
+from sentiscope.messages import read
 
 def render(base):
     def table(name):
@@ -16,7 +16,7 @@ def render(base):
               meta=json.loads((base/'manifest.json').read_text('utf8')))
     meta=data['meta']
     data['meta']={k:meta[k] for k in ['clock','model','cutoff']}
-    template=Path(__file__).with_name('report_template.html').read_text('utf8')
+    template=Path(__file__).with_name('template.html').read_text('utf8')
     (base/'index.html').write_text(template.replace('__PAYLOAD__',json.dumps(data,ensure_ascii=False).replace('<',r'\u003c')),encoding='utf8')
     meta['files']['index.html']=hashlib.sha256((base/'index.html').read_bytes()).hexdigest()
     (base/'manifest.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf8')

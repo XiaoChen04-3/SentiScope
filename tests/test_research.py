@@ -2,11 +2,11 @@ import unittest,json,tempfile
 from pathlib import Path
 from datetime import datetime
 import numpy as np
-from pool import build,write,timestamp
-from metrics import metrics,windows,overall
-from flash import parse
-from research import screen
-from topics import assign
+from sentiscope.messages import build,write,timestamp
+from sentiscope.research.metrics import metrics,windows,overall
+from sentiscope.providers.opencode import parse
+from sentiscope.research.workflow import screen
+from sentiscope.research.topics import assign
 
 def sample(i,thread,d='涨'):
     return dict(mid=str(i),thread=thread,kind='post',author=str(i),state='有效',target='A',

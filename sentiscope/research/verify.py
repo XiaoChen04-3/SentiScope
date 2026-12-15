@@ -2,7 +2,7 @@
 import csv, hashlib, json, sys
 from pathlib import Path
 from collections import Counter
-from pool import read
+from sentiscope.messages import read
 
 def verify(base):
     manifest=json.loads((base/'manifest.json').read_text('utf8'))

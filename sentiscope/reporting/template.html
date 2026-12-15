@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SentiScope · 投资情绪</title>
+<style>__STYLE__</style>
+</head>
+<body>
+<nav><div class="wrap flex">
+ <strong class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#164941"/><path d="M6 18l5-7 5 5 6-9" stroke="#adf3d8" stroke-width="2.3" fill="none"/><circle cx="22" cy="7" r="2" fill="#fff"/></svg>SentiScope</strong>
+ <button class="primary" id="browse"><svg width="16" height="16" aria-hidden="true"><rect x="1" y="2" width="14" height="12" rx="2" fill="none" stroke="currentColor"/><path d="M10 2v12" stroke="currentColor"/></svg>原文与证据</button>
+</div></nav>
+<main class="wrap">
+ <header><h1 id="title"></h1><div class="sub" id="base"></div></header>
+ <section>
+  <div class="flex"><h2>逐日情绪与行情</h2><span class="sub" id="market"></span></div>
+  <div class="brief">
+   <div><span>全期净情绪 S</span><b id="score"></b></div>
+   <div id="insight"></div>
+  </div>
+  <div id="legend"></div>
+  <div id="grid"></div>
+  <p class="sub">选择日期查看当日原文。分布条按当日全部发言计算，灰色包含无法判断、无关及待处理。行情缺失时留空。</p>
+ </section>
+ <section>
+  <h2>交易行为核查</h2>
+  <p id="actions"></p><div id="actionList"></div>
+ </section>
+ <details class="method">
+  <summary>数据来源与计算方法</summary>
+  <div id="scope"></div>
+  <p id="method"></p>
+  <p>净情绪 S =（积极 − 消极）÷（积极 + 消极 + 中性）。混合评价保留正反两面，单列且不计分。全期按发言等权。无可计分样本时留空，日变化只比较相邻自然日。</p>
+  <p>行为候选需两轮判断一致，再检查证据中的行为、时间和标的。历史操作、计划与条件分别记录。模型可能误读转述或个股观点，结果未经独立人工验收。</p>
+  <p>按北京时间发帖日对照 Tushare 日线。首尾日期可能不完整。盘后发言不能用于预测当日收盘，样本不代表所有投资者。</p>
+ </details>
+ <footer>导出数据　<a href="summary.csv">情绪汇总</a><a href="actions.csv">行为分布</a><a href="audit.csv">逐条审计</a></footer>
+</main>
+<dialog id="drawer" aria-labelledby="drawerTitle">
+ <div class="panel"><div class="flex"><h2 id="drawerTitle">原文与证据</h2><button id="close" aria-label="关闭侧栏">×</button></div>
+ <input id="search" type="search" placeholder="搜索原文或雪球 ID" aria-label="搜索原文或雪球 ID">
+ <div class="filters">
+ <select id="day" aria-label="日期"><option value="">全部日期</option></select>
+ <select id="sent" aria-label="情绪"><option value="">全部情绪</option></select>
+ <select id="action" aria-label="行为"><option value="">全部行为</option><option value="yes">有行为</option><option value="trade">当前买卖</option></select>
+ </div>
+ <div class="flex"><span id="matches" class="sub" aria-live="polite"></span><button id="reset">清空筛选</button></div>
+ </div>
+ <div id="results"></div><button id="more">再看 20 条</button>
+</dialog>
+<script type="application/json" id="data">__REPORT__</script>
+<script>__SCRIPT__</script>
+</body></html>

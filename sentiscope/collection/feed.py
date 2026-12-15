@@ -6,17 +6,11 @@ import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from xueqiu import CST, normalize, symbol
-from feed_session import Client, Error, sync_playwright, open_stock, wait_for_login, logged_in
-from feed_output import append_rows, save_report
+from sentiscope.collection.xueqiu import CST, normalize, stock
+from sentiscope.collection.session import Client, Error, sync_playwright, open_stock, wait_for_login, logged_in
+from sentiscope.collection.output import append_rows, save_report
 
 ENDPOINT = "/query/v1/symbol/search/status.json"
-
-
-def stock(value):
-    m = re.fullmatch(r"https://(?:www\.)?xueqiu\.com/S/([a-zA-Z0-9]+)/?", value.strip(), re.I)
-    code = (m[1] if m else value).strip().upper()
-    return code if re.fullmatch(r"BK[0-9]{4}",code) else symbol(code)
 
 
 def query(code, n, count):

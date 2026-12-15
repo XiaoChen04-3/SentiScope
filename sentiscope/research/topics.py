@@ -26,7 +26,7 @@ def unit(v):
 def encode(tasks,root=Path('.work/bge')):
     import onnxruntime as ort
     from tokenizers import Tokenizer
-    from pool import digest
+    from sentiscope.messages import digest
     artifacts(root)
     cache=root/'vectors'
     cache.mkdir(exist_ok=True)
@@ -73,7 +73,7 @@ def assign(rows,vectors,threshold):
         r['match']=round(score,5) if score>=threshold else None
 
 if __name__=='__main__':
-    from pool import read
+    from sentiscope.messages import read
     from collections import Counter
     rows=[dict(r,target='BK0088') for r in read(Path('research_run/messages.jsonl'))]
     vectors=encode(rows)

@@ -3,7 +3,7 @@ import getpass, json, os, time, threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import requests
-from pool import read,write,digest,redact
+from sentiscope.messages import read,write,digest,redact
 
 import uuid
 SESSION=uuid.uuid4().hex

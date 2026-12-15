@@ -1,7 +1,7 @@
 """Per-page local exports and atomic progress reports."""
 import csv
 import json
-from xueqiu import safe_csv
+from sentiscope.collection.xueqiu import safe_csv
 
 
 def save_report(folder, report):

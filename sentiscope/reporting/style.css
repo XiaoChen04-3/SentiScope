@@ -1,0 +1,68 @@
+:root{--ink:#162f3c;--muted:#556d79;--line:#dee6e8;--green:#116558;--red:#bc4932}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7f7;font:14px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+.wrap{width:min(1080px,94%);margin:auto}
+.flex,nav strong,button,.filters,#actionList,#legend,.brief{display:flex;align-items:center;gap:9px}
+.flex{justify-content:space-between;flex-wrap:wrap}
+nav{background:white;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:1;padding:13px 0}
+.brand{font-size:19px;letter-spacing:-.5px}
+button,select,input{font:inherit;color:inherit;background:white;border:1px solid var(--line);padding:6px 12px;border-radius:8px;cursor:pointer}
+button:hover,select:hover{background:#eef7f5;border-color:#73ab9c}
+button.primary{color:white;background:#164941;padding:8px 14px;border:0}
+button.primary:hover{background:var(--green)}
+header{padding:26px 2px 20px}
+h1,h2,p{margin:0}h1{font-size:25px;letter-spacing:.2px}h2{font-size:18px}
+.sub,footer,#scope{font-size:13px;color:var(--muted)}
+section,.method{background:white;border:1px solid var(--line);padding:22px 26px;margin-bottom:16px;border-radius:14px}
+.brief{background:#f1f7f6;border-radius:10px;padding:16px 20px;margin:18px 0;gap:24px}
+.brief>div:first-child{border-right:1px solid #d5e4e2;padding-right:24px;flex-shrink:0;color:var(--muted);font-size:13px}
+#score{display:block;font-size:31px;line-height:1.2;letter-spacing:-.8px;color:var(--ink)}
+#insight{line-height:1.9}#insight strong{display:block;font-size:16px}
+#legend,#actionList{flex-wrap:wrap;gap:8px 18px}
+#legend button,.link,#reset{border:0;padding:2px;background:none;font-size:13px}
+.link,#reset,a{color:var(--green);font-weight:600;text-decoration:none}
+.link:hover,#legend button:hover,a:hover{text-decoration:underline}
+.dot{width:9px;height:9px;border-radius:3px}
+#grid{margin:12px 0}
+.row{display:grid;grid-template-columns:65px 50px minmax(100px,1fr) 160px 54px 74px 78px 82px;align-items:center;gap:10px;text-align:right;border-bottom:1px solid #eaf0f2;padding:13px 8px}
+.row.head{background:#f6f8f9;font-size:12px;color:var(--muted);padding-block:8px}
+.row>:first-child,.row>:nth-child(3){text-align:left}
+.row:not(.head):hover{background:#f5faf9}
+.bar{height:13px;display:flex;border-radius:4px;overflow:hidden;background:#e6ebee}
+.up{color:var(--red)}.down{color:var(--green)}
+p{margin-top:10px}#actionList{margin-top:12px;gap:8px}
+#actionList button{font-size:13px}
+.method{padding-block:14px;color:var(--muted)}
+summary{cursor:pointer;color:var(--ink);font-weight:600}#scope{margin-top:12px}
+footer{padding:2px 0 34px}a{margin-right:16px}
+body:has(dialog[open]){overflow:hidden}
+dialog{width:min(540px,100%);height:100dvh;max-width:none;max-height:none;margin:0 0 0 auto;border:0;color:inherit;padding:0;overscroll-behavior:contain}
+dialog::backdrop{background:#112d3d55}
+.panel{position:sticky;top:0;background:#fff;border-bottom:1px solid var(--line);padding:20px 22px 10px}
+#close{font:24px/1 sans-serif;padding:5px 9px}
+input{width:100%;cursor:text;margin:14px 0 8px}
+select{min-width:0;flex:1;padding:6px}.filters{margin-bottom:8px}
+article{padding:17px 22px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+article details{white-space:pre-wrap;margin-top:8px}article summary{color:var(--green);font-size:13px}
+article p{margin:5px 0}#more{margin:15px auto}button[hidden]{display:none}
+@media(max-width:920px){
+ .row{grid-template-columns:54px 38px minmax(60px,1fr) 125px 38px 55px 58px 61px;gap:5px;font-size:13px}
+ section,.method{padding:17px}
+}
+@media(max-width:640px){
+ .row{grid-template-columns:1fr 1fr 1fr 1fr;gap:6px 3px;padding:13px 0}
+ .row.head{display:none}.row>:first-child{grid-area:1/1}.row>:nth-child(2){grid-area:1/2}
+ .row>:nth-child(2):after{content:" 条"}.row>:nth-child(3){grid-area:2/1/3/5}
+ .row>:nth-child(4){grid-area:3/1/4/3;text-align:left}
+ .row>:nth-child(5){grid-area:3/3/4/5}.row>:nth-child(5):before{content:"计分 "}
+ .row>:nth-child(6){grid-area:1/3}.row>:nth-child(6):before{content:"S "}
+ .row>:nth-child(7){grid-area:1/4}.row>:nth-child(7):before{content:"Δ "}
+ .row>:nth-child(8){grid-area:4/1/5/5;text-align:left}.row>:nth-child(8):before{content:"行情 "}
+ .row>:nth-child(4),.row>:nth-child(5){color:var(--muted)}
+ .brief{display:block;padding:12px}.brief>div:first-child{border:0;padding:0;display:flex;align-items:center;gap:12px;margin-bottom:6px}
+ #score{font-size:24px}#insight strong{font-size:14px}#legend{gap:4px 10px}
+ header{padding:17px 0}h1{font-size:21px}.panel,article{padding:14px}
+}
+#base{display:flex;gap:2px 20px;flex-wrap:wrap}
+.row .link{overflow-wrap:anywhere}
+@media(max-width:640px){.row>:nth-child(4):before{content:"积 / 消 / 中 / 混　"}.row>:nth-child(4){grid-area:3/1/4/4}.row>:nth-child(5){grid-area:3/4/4/5}}

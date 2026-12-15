@@ -8,7 +8,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import requests
-from pool import CN, read, write
+from sentiscope.messages import CN, read, write
 
 FIELDS='ts_code,trade_date,open,high,low,close,pre_close,pct_chg'
 URL='https://api.tushare.pro'

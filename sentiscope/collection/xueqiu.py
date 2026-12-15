@@ -88,6 +88,12 @@ def decode(code, status, content_type, content):
     return data
 
 
+def stock(value):
+    m = re.fullmatch(r"https://(?:www\.)?xueqiu\.com/S/([a-zA-Z0-9]+)/?", value.strip(), re.I)
+    code = (m[1] if m else value).strip().upper()
+    return code if re.fullmatch(r"BK[0-9]{4}",code) else symbol(code)
+
+
 def normalize(code, item):
     stamp = item.get("created_at")
     path = item.get("target") or ""
@@ -150,12 +156,10 @@ def parse_cookie(raw):
 
 
 def browser_crawl(args, folder):
-    if sys.version_info[:2] == (3, 11):
-        sys.path.insert(0, str(Path(__file__).resolve().parent / ".work" / "xq_lib"))
     try:
         from playwright.sync_api import sync_playwright, Error
     except ImportError:
-        sys.exit("请用 py -3.11 xueqiu.py 运行，或在当前环境安装 playwright")
+        sys.exit("请用 py -3.11 -m sentiscope.collection.xueqiu 运行，或在当前环境安装 playwright")
     profile = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "efunds" / "xueqiu-edge"
     try:
         with sync_playwright() as pw:

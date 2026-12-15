@@ -1,53 +1,55 @@
 # SentiScope
 
-Collect Chinese investor discussions, trace sentiment back to individual messages, and compare daily trends with market data.
+从雪球讨论中提取投资情绪，逐日对照行情，并在离线报告中追溯每条判断的证据。
 
-面向 A 股个股与板块的投资者讨论研究工具。以一个标的为单位采集雪球主帖和楼内回复，分别记录投资情绪、作者自述行为和价格预期。生成的 HTML 可离线打开，CSV 可用于核对证据。
+## 使用
 
-## 快速试用
+在仓库根目录打开 PowerShell。首次安装主流程所需依赖。
 
-在 Windows PowerShell 中进入仓库根目录，使用 Python 3.11 创建虚拟环境。以下示例只安装主流程依赖，使用两条虚构发言，无需登录或 API 密钥。
-
-```powershell
+~~~powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-stock-feed.txt
-.\.venv\Scripts\python.exe pipeline.py BK0088 --input examples/demo.jsonl --offline
-```
+~~~
 
-打开新建的 `runs/BK0088_*/index.html`。首次离线运行没有模型缓存，两条发言应显示为“待处理”。可以检查 `audit.csv` 中的原文、`summary.csv` 中的覆盖率和 `actions.csv` 中的行为统计。
+双击 **run_stock_feed.cmd**，输入单个股票或板块代码，例如 SH601166 或 BK0088。在 Edge 中登录雪球。程序遍历可见列表和回复，生成 runs 下的独立目录，成功后用默认浏览器打开 index.html。命令行不带 --open 时只写文件并打印路径。原有 pipeline.py 仍可使用。
 
-## 采集与分析
+~~~powershell
+.\.venv\Scripts\python.exe -m sentiscope BK0088 --open
+~~~
 
-在线采集需要 Microsoft Edge 和可用的雪球账号。请遵守数据源条款、访问限制及数据使用授权。先用一页主帖验证登录与采集。
+**在线流程会产生模型费用。** 遵守数据源条款和使用授权。缺少缓存时，规则脱敏后的发言及相关上下文会发送到 OpenCode，Tushare 接收标的和日期。按提示隐藏输入密钥，或预先设置 OPENCODE_API_KEY、TUSHARE_TOKEN。可选 EFUNDS_AUTHOR_KEY 用于生成作者代号。不要将密钥、浏览器会话、原文或运行目录提交到 Git。
 
-```powershell
-.\.venv\Scripts\python.exe stock_feed.py BK0088 --pages 1
-```
+### 离线试用与恢复
 
-**完整流程会遍历可见列表与回复，可能耗时并产生 API 费用。** 未加 `--offline` 时，缺少标签的发言及相关上下文会经脱敏后发送给 OpenCode，行情请求会向 Tushare 提交标的和日期。请先确认有权处理这些内容。按提示输入密钥，或配置环境变量 `OPENCODE_API_KEY` 和 `TUSHARE_TOKEN`。
+~~~powershell
+.\.venv\Scripts\python.exe -m sentiscope BK0088 --input examples/demo.jsonl --offline --open
+~~~
 
-```powershell
-.\.venv\Scripts\python.exe pipeline.py BK0088
-```
+示例包含两条模拟发言。没有模型缓存时显示待处理，不会调用外部服务。对已有运行目录使用 --resume 加目录路径。有 messages.jsonl 时复用本地消息，--offline 时仅查询本地标签与行情。复跑覆盖该目录中的派生报表，保留原始采集日志。缓存位于 .work 和 market_daily。
 
-使用 `--resume` 加上已有运行目录可从断点继续。已有 `messages.jsonl` 时会直接复用本地消息。加上 `--offline` 可仅使用本地标签和行情。缓存位于 `.work/` 和 `market_daily/`，报告和缓存可能含发言原文，请妥善保管。双击 `run_stock_feed.cmd` 会用系统的 `py -3.11` 启动完整流程，需在该解释器中安装依赖。
+## 阅读报告
 
-## 其他工具
+- **逐日情绪与行情**。点日期查看当天原文，点图例查看该类发言。发言按北京时间归日，日变化不跨缺失日期。中证白酒 399997.SZ 是 BK0088 的行情参照。
+- **原文与证据**。右侧抽屉支持日期、情绪、交易行为和原文或 ID 联合过滤。按 Esc 返回。HTML 内含全部原文，分享前请核对授权。查看报告只需 HTML，下载链接需要同目录 CSV。
+- **方法**。净情绪 S =（积极 − 消极）÷（积极 + 消极 + 中性）。混合计入可识别态度，不进入分母。未明确表达不视作中性。投资情绪、行为和价格预期分别判断。当前买卖仅为自述候选，不代表实际成交。
+- **输出**。summary.csv 提供全期、逐日、列表和楼内口径，actions.csv 记录行为及时间，audit.csv 提供原文证据。messages.jsonl 与 labels.jsonl 保留原始 ID。
 
-| 入口 | 用途 |
-| --- | --- |
-| `stock_feed.py` | 限定雪球主帖的页数或日期，输出到 `stock_feed_data/` |
-| `reply_api.py` | 单独采集雪球或东方财富股吧的楼内回复 |
-| `research.py` | v2 研究流程，按目标分析立场、聚类主题、聚合时间窗口，首次编码时下载 BGE 模型 |
-| `verify_research.py` | 检查 v2 报告目录中的文件哈希与统计口径 |
+## 工程结构
 
-各入口可用 `--help` 查看参数。运行研究流程和完整测试前，安装两组依赖。
+| 位置 | 责任 |
+|---|---|
+| sentiscope/cli.py | 参数、任务编排和报告启动 |
+| sentiscope/collection/ | 雪球会话、列表、楼内回复、断点和文件写入 |
+| sentiscope/messages.py | 消息读写、标准化及脱敏 |
+| sentiscope/analysis/ | 情绪识别、行为复核、SQLite 幂等缓存 |
+| sentiscope/providers/ | OpenCode 与 Tushare 接口 |
+| sentiscope/reporting/ | 日统计、CSV 导出、HTML 模板、样式与交互脚本，生成时内联 |
+| sentiscope/research/ | 可选的主题聚类、时间窗口与历史报告校验，日常流程不加载 |
+| tests/、examples/ | 离线测试与模拟输入 |
 
-```powershell
+独立命令使用 python -m 加模块名。sentiscope.collection.feed 可单独读取主帖，sentiscope.collection.replies 支持雪球或股吧楼内回复。sentiscope.research.workflow 首次编码需下载 BGE 模型，sentiscope.research.verify 用于校验研究快照。
+
+~~~powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m unittest discover
-```
-
-## 如何解释结果
-
-v3 净情绪为（积极数 − 消极数）除以积极、中性、消极三类的总数。分母为零时没有得分。混合态度计入可识别数量，单独列示。请结合覆盖率、采集停止原因和逐条证据解读结果。BK0088 使用中证白酒指数 399997.SZ 作为行情代理。讨论样本无法代表全部投资者，也无法单独证明情绪可预测收益。
+~~~

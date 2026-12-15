@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from stock_feed import run
+from sentiscope.collection.feed import run
 
 
 class FeedTests(unittest.TestCase):
@@ -22,7 +22,7 @@ class FeedTests(unittest.TestCase):
         self.ctx.new_page.return_value.context = self.ctx
         self.ok = [{"name":"xq_is_login","value":"1"}]
         self.ctx.cookies.return_value = self.ok
-        for target in ("feed_session.time.sleep","stock_feed.open_stock","stock_feed.Client"):
+        for target in ("sentiscope.collection.session.time.sleep","sentiscope.collection.feed.open_stock","sentiscope.collection.feed.Client"):
             p = patch(target)
             self.addCleanup(p.stop)
             self.mock = p.start()
@@ -60,7 +60,7 @@ class FeedTests(unittest.TestCase):
 
     def test_timeout(self):
         self.ctx.cookies.return_value=[]
-        with patch("feed_session.time.monotonic",side_effect=[0,11]):
+        with patch("sentiscope.collection.session.time.monotonic",side_effect=[0,11]):
             with self.assertRaisesRegex(ValueError,"超时"):
                 run(self.ctx,self.args)
         self.fetch.assert_not_called()
