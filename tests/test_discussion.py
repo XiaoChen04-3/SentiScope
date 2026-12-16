@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from sentiscope.discussion import execute, validate
 from sentiscope.analysis.snapshot import fingerprint, freeze
-from sentiscope.analysis.sentiment import post, uid, payload
+from sentiscope.analysis.sentiment import post, uid, payload, label_hash
 from sentiscope.messages import digest, write
 from sentiscope.reporting.report import render
 from sentiscope.providers.settings import DEFAULT, Provider, select
@@ -27,10 +27,12 @@ class Review(unittest.TestCase):
             r=post(dict(id=i,symbol='SH601318',text='观点'+str(i),time_cn=ts,observed_at=ts))
             r['author_key']='a' if s=='积极' else 'b'
             self.rows.append(r)
-            labels.append(dict(symbol=r['symbol'],message_id=str(i),namespace='post',
+            label=dict(symbol=r['symbol'],message_id=str(i),namespace='post', model='test-model',
                 sentiment=s, evidence=r['text'],rules='demo',action='无',action_time='无',
                 action_quote='',price='无',price_quote='',
-                input_hash=digest('demo'+json.dumps(payload(r,{}),ensure_ascii=False))))
+                input_hash=digest('demo'+json.dumps(payload(r,{}),ensure_ascii=False)))
+            label['label_hash'] = label_hash(label)
+            labels.append(label)
         write(self.path/'messages.jsonl',self.rows)
         write(self.path/'labels.jsonl',labels)
         render([{**r,**l} for r,l in zip(self.rows,labels)],self.path,self.path)

@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from statistics import mean
 
-from sentiscope.analysis.sentiment import uid, payload, validate_label
+from sentiscope.analysis.sentiment import uid, payload, validated_label_pairs
 from sentiscope.messages import cn_datetime, digest, read
 from sentiscope.providers.instruments import resolve
 from sentiscope.reporting.report import summary, stats
@@ -29,23 +29,15 @@ def freeze(folder, cutoff=None, threshold=.5):
         raise ValueError('没有消息')
     code = messages[0]['symbol']
     lookup = {uid(r): r for r in messages}
-    if len(lookup) != len(messages) or len(messages) != len(labels):
+    pairs = validated_label_pairs(messages, labels, expected_symbol=code)
+    if len(messages) != len(labels):
         raise ValueError('消息重复或标签数量不匹配')
     name = resolve(code,messages)
-    rows, review, seen = [], [], set()
+    rows, review = [], []
     for label in labels:
         k = label['symbol']+':/'+label['namespace']+'/'+label['message_id']
-        if k in seen or k not in lookup or label['symbol'] != code:
-            raise ValueError('标的或消息 ID 不匹配')
-        seen.add(k)
-        row = lookup[k]
-        if row.get('source') != 'xueqiu':
-            raise ValueError('来源不匹配')
+        row, label = pairs[k]
         item = payload(dict(row,symbol_name=name), lookup)
-        if label.get('input_hash') != digest(label['rules']+json.dumps(item,ensure_ascii=False)):
-            raise ValueError('原文或规则与标签摘要不符')
-        if label.get('sentiment') != '待处理' and not validate_label(label, item):
-            raise ValueError('标签枚举、引文、行为时间或标签摘要无效')
         body = item[-1]
         q = label.get('evidence') or ''
         if label['sentiment'] == '待处理' or (label['sentiment'] in ('积极','消极','中性','混合') and not q) or any(
