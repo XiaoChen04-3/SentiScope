@@ -32,13 +32,26 @@ class Browser(unittest.TestCase):
                 manifest=dict(symbol='BK9999',market_type='板块',ts_code='399997.SZ',
                     is_proxy=True,mode='review',decision_at=None,
                     coverage=['2026-01-01','2026-01-02'],calendar_source='service',
-                    market_status='ok',market_issues=[],granularity='cycle',window_count=1,
+                    market_status='ok',market_issues=[],granularity={'kind':'half'},window_count=4,
                     event_count=1,selected_events=1,http_calls=1,snapshot_id='sample'),
                 windows=[dict(symbol='BK9999',window_id='cycle:2026-01-01',kind='cycle',
                     trade_date='2026-01-01',start='2025-12-31T15:00:00+08:00',
                     end='2026-01-01T15:00:00+08:00',total=2,scored=2,S=.5,E=None,B=None,
                     pct_chg=1,market_pct=None,industry_pct=None,quality_flags=[],
-                    market_status='ok')],
+                    market_status='ok'),
+                    dict(symbol='BK9999',window_id='half:am',kind='half',
+                    trade_date='2026-01-01',start='2026-01-01T09:30:00+08:00',
+                    end='2026-01-01T11:30:00+08:00',total=1,scored=1,S=1,E=None,B=None,
+                    is_complete=True,quality_flags=[]),
+                    dict(symbol='BK9999',window_id='hour:am',kind='hour',
+                    trade_date='2026-01-01',start='2026-01-01T09:30:00+08:00',
+                    end='2026-01-01T10:30:00+08:00',total=1,scored=1,S=1,E=None,B=None,
+                    is_complete=True,quality_flags=[]),
+                    dict(symbol='BK9999',window_id='multi:3',kind='multi',span=3,
+                    start_trade_date='2025-12-30',end_trade_date='2026-01-01',
+                    trade_date='2026-01-01',start='2025-12-29T15:00:00+08:00',
+                    end='2026-01-01T15:00:00+08:00',total=4,scored=4,S=.5,E=None,B=None,
+                    cycle_count=3,is_complete=True,quality_flags=[])],
                 events=[dict(event_id='evt_browser',symbol='BK9999',
                     window_id='cycle:2026-01-01',trade_date='2026-01-01',kind='cycle',
                     rules=['optimism_up'],metric_ids=['M001','M004'],
@@ -100,18 +113,24 @@ class Browser(unittest.TestCase):
                             self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'),
                                             (file.name, width, zoom))
                 page.goto(report.as_uri())
-                page.locator('#studyEvents').get_by_role('button',name='Q001').click()
-                page.locator('#results details').first.locator('summary').click()
-                self.assertEqual(page.locator('#results article').count(),1)
-                self.assertIn(long+'1',page.locator('#results article').inner_text())
+                page.locator('#studyGrain').select_option('half')
+                self.assertIn('09:30', page.locator('#chart svg').text_content())
+                page.locator('#studyGrain').select_option('hour')
+                self.assertIn('09:30', page.locator('#chart svg').text_content())
+                page.locator('#focus .primary').click()
+                page.locator('#drawerBody').get_by_role('button', name='Q001').click()
+                page.locator('#drawerBody details').first.locator('summary').click()
+                self.assertEqual(page.locator('#drawerBody article').count(), 1)
+                self.assertIn(long+'1', page.locator('#drawerBody article').inner_text())
                 self.assertNotIn('REPLY WITH THE SAME MESSAGE ID',
-                                 page.locator('#results article').inner_text())
+                                 page.locator('#drawerBody article').inner_text())
                 page.locator('#close').click()
-                page.locator('#browse').click()
-                page.locator('#search').fill('1')
-                page.locator('#results details').first.locator('summary').press('Enter')
-                self.assertIn('来源已截断', page.locator('#results details').first.inner_text())
-                page.locator('#results details').first.get_by_role('button', name='复制全文').first.click()
+                page.get_by_role('tab', name='证据核查').click()
+                page.get_by_role('button', name='打开原文检索抽屉 →').click()
+                page.locator('#drawerBody input[type="search"]').fill('1')
+                page.locator('#drawerBody details').first.locator('summary').press('Enter')
+                self.assertIn('来源已截断', page.locator('#drawerBody details').first.inner_text())
+                page.locator('#drawerBody details').first.get_by_role('button', name='复制全文').first.click()
                 self.assertEqual(page.evaluate('window.copied'), long+'1')
                 page.goto((ref/'index.html').as_uri())
                 page.locator('#find').fill('长中文内容')

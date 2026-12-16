@@ -98,6 +98,8 @@ def make_windows(posts, calendar, *, coverage=None, config=None, mode='review',
             definitions.extend(('hour',_at(current,start),_at(current,end))
                                for start,end in HOURS)
             definitions.append(('lunch',_at(current,time(11,30)),_at(current,time(13,0))))
+            definitions.extend([('half',_at(current,time(9,30)),_at(current,time(11,30))),
+                                ('half',_at(current,time(13,0)),_at(current,time(15,0)))])
         for kind,start,end in definitions:
             partial=bool((coverage_start and start<coverage_start)
                          or (coverage_end and end>coverage_end))
@@ -105,6 +107,22 @@ def make_windows(posts, calendar, *, coverage=None, config=None, mode='review',
                     for gap_start,gap_end in gaps)
             rows.append(_window(symbol,kind,current,start,end,mode=mode,
                                 partial=partial,coverage_gap=gap))
+    if include_segments:
+        cycles=sorted((row for row in rows if row['kind']=='cycle'),
+                      key=lambda row:row['trade_date'])
+        for span in (3,5):
+            for offset in range(max(0,len(cycles)-span+1)):
+                group=cycles[offset:offset+span]
+                start=cn_datetime(group[0]['start'])
+                end=cn_datetime(group[-1]['end'])
+                partial=any(not row['is_complete'] for row in group)
+                gap=any('source_gap' in row['quality_flags'] for row in group)
+                window=_window(symbol,'multi',date.fromisoformat(group[-1]['trade_date']),
+                    start,end,mode=mode,partial=partial,coverage_gap=gap)
+                window.update(window_id=f'{symbol}:multi:{span}:{_stamp(start)}:{_stamp(end)}',
+                    span=span,cycle_count=span,start_trade_date=group[0]['trade_date'],
+                    end_trade_date=group[-1]['trade_date'])
+                rows.append(window)
     return rows
 
 
@@ -139,19 +157,8 @@ def aggregate(window, posts, *, config=None):
         for row in rows)
     data['key_coverage']=round(len(keyed)/len(rows),6) if rows else None
 
-    daily=defaultdict(list)
-    for row in rows:
-        daily[cn_day(row['published_at'])].append(row)
-    daily_values=[]
-    if data['authors']:
-        for day,items in sorted(daily.items()):
-            value=summarize_authors(window['symbol'],day.isoformat(),items)['S_combined']
-            if value is not None:
-                n=sum(row.get('sentiment') in ('积极','消极','中性') for row in items)
-                daily_values.append((value,n))
-    total_weight=sum(weight for _,weight in daily_values)
-    data['S_combined']=(round(sum(value*weight for value,weight in daily_values)/total_weight,6)
-                        if total_weight else None)
+    author_summary=summarize_authors(window['symbol'],'全期',rows)
+    data['S_combined']=author_summary['S_combined']
     data['author_comparison_status']='available' if data['authors'] else 'unavailable'
     data['quality_flags']=sorted(set(window.get('quality_flags',[])
         +(['unknown_authors'] if data['key_coverage'] is None or data['key_coverage']<1 else [])
@@ -179,17 +186,21 @@ def choose_granularity(windows, *, config=None):
     hour_rows=[row for values in hours.values() for row in values]
     if hour_rows and sum(row.get('scored',0)>=minimum for row in hour_rows)*2>=len(hour_rows):
         return dict(kind='hour',span=1,short_sample=short,reason='half_of_hours_meet_s_min')
-    half_values=[value for parts in halves.values() for value in parts.values()]
+    half_rows=[row for row in windows if row.get('kind')=='half']
+    half_values=([row.get('scored',0) for row in half_rows] if half_rows else
+                 [value for parts in halves.values() for value in parts.values()])
     if half_values and sum(value>=minimum for value in half_values)*2>=len(half_values):
         return dict(kind='half',span=1,short_sample=short,reason='half_of_sessions_meet_s_min')
     if median(row.get('scored',0) for row in cycles)>=minimum:
         return dict(kind='cycle',span=1,short_sample=short,reason='cycle_median_meets_s_min')
     for span in (3,5):
-        groups=[]
-        for offset in range(0,len(cycles)-span+1,span):
-            group=cycles[offset:offset+span]
-            if len(group)==span:
-                groups.append(sum(row.get('scored',0) for row in group))
+        groups=[row.get('scored',0) for row in windows
+                if row.get('kind')=='multi' and row.get('span')==span]
+        if not groups:
+            for offset in range(0,len(cycles)-span+1,span):
+                group=cycles[offset:offset+span]
+                if len(group)==span:
+                    groups.append(sum(row.get('scored',0) for row in group))
         if groups and median(groups)>=minimum:
             return dict(kind='multi',span=span,short_sample=short,
                         reason=f'{span}_cycle_group_median_meets_s_min')

@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from copy import deepcopy
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -45,6 +46,69 @@ class StudyEvents(unittest.TestCase):
         self.assertEqual(joined[0]['excess_market_pp'],.5)
         self.assertIsNone(joined[1]['pct_chg'])
         self.assertIsNone(joined[1]['open'])
+
+    def test_calendar_previous_trade_gap_is_not_filled_from_an_older_price_bar(self):
+        current=cycle('2026-12-11',S=0,pct=1)
+        market=dict(symbol='SH601318',ts_code='601318.SH',market='个股',status='missing_target',
+            calendar=[dict(cal_date='20261209',is_open=1),
+                      dict(cal_date='20261210',is_open=1),
+                      dict(cal_date='20261211',is_open=1,pretrade_date='20261210')],
+            bars=[dict(target='SH601318',ts_code='601318.SH',date='2026-12-09',
+                       open=98,high=99,low=97,close=98,pre_close=100,pct_chg=-2),
+                  dict(target='SH601318',ts_code='601318.SH',date='2026-12-11',
+                       open=99,high=102,low=98,close=101,pre_close=99,pct_chg=1)],
+            benchmarks={})
+        joined=join_market([current],market)[0]
+        self.assertIsNone(joined['previous_pct_chg'])
+        self.assertEqual(joined['previous_pct_status'],'missing_calendar_pretrade_bar')
+        prior=cycle('2026-12-09',S=0,pct=-2)
+        pre=dict(current,kind='pre',window_id='pre:2026-12-11',trade_date='2026-12-11',
+                 E=.5,E_n=6,total=5)
+        joined.update(gap_pct=-.5,intraday_pct=1.2)
+        self.assertFalse(any('pre_recovery' in event['rules']
+                             for event in detect_events([prior,pre,joined])))
+
+    def test_partial_global_market_coverage_does_not_block_complete_event_day(self):
+        current=cycle('2026-12-11',S=.5,pct=1,total=10)
+        current.update(authors=6,keyed=6,key_coverage=1,profile_scored=10)
+        market=dict(symbol='SH601318',ts_code='601318.SH',market='个股',
+            status='missing_target',source_status='cache_only',
+            coverage={'target':{'expected':2,'observed':1,'ratio':.5,'complete':False}},
+            calendar=[dict(cal_date='20261210',is_open=1),
+                      dict(cal_date='20261211',is_open=1,pretrade_date='20261210')],
+            bars=[dict(target='SH601318',ts_code='601318.SH',date='2026-12-11',
+                       open=99,high=102,low=98,close=101,pre_close=100,pct_chg=1,
+                       fetched_at='2026-12-11T18:00:00+08:00')],history=[],
+            benchmarks={'market':dict(code='000300.SH',ts_code='000300.SH',bars=[
+                dict(target='000300.SH',ts_code='000300.SH',date='2026-12-11',pct_chg=.5)])})
+        joined=join_market([current],market)[0]
+        event=detect_events([joined],config=StudyConfig(s_min=10,authors_min=5,
+            author_coverage_min=.8))[0]
+        self.assertEqual(joined['market_event_status'],'complete')
+        self.assertEqual(joined['market_source_status'],'cache_only')
+        self.assertEqual(event['eligibility'],'reviewable')
+
+    def test_missing_event_day_market_data_is_blocked_individually(self):
+        current=cycle('2026-12-11',S=.5,pct=1,total=10)
+        market=dict(symbol='SH601318',ts_code='601318.SH',market='个股',
+            status='missing_target',calendar=[],bars=[],history=[],benchmarks={})
+        joined=join_market([current],market)[0]
+        self.assertEqual(joined['market_event_status'],'missing_calendar_date')
+        self.assertIsNone(joined['pct_chg'])
+
+    def test_missing_calendar_block_is_not_downgraded_when_sentiment_is_absent(self):
+        current=cycle('2026-12-11',S=0,pct=1,E_n=5,E=.5,B_n=5,B=-.5)
+        current.update(S=None,scored=0)
+        market=dict(symbol='SH601318',ts_code='601318.SH',market='个股',
+            status='missing_calendar',calendar=[],history=[],
+            bars=[dict(target='SH601318',ts_code='601318.SH',date='2026-12-11',
+                open=99,high=102,low=98,close=101,pre_close=100,pct_chg=1)],
+            benchmarks={'market':dict(code='000300.SH',ts_code='000300.SH',bars=[
+                dict(target='000300.SH',ts_code='000300.SH',date='2026-12-11',pct_chg=.5)])})
+        joined=join_market([current],market)[0]
+        event=detect_events([joined],config=StudyConfig(s_min=10,e_min=5,b_min=5))[0]
+        self.assertEqual(event['eligibility'],'blocked')
+        self.assertIn('missing_calendar',event['reason_codes'])
 
     def test_all_seven_rules_trigger_on_inclusive_thresholds(self):
         config=StudyConfig(s_min=10,e_min=5,b_min=5)
@@ -142,6 +206,14 @@ class StudyEvents(unittest.TestCase):
             result=build_study(rows,market,out=Path(temp),mode='review',
                 coverage={'start':'2026-12-11T15:00:00+08:00',
                           'end':'2026-12-14T15:00:00+08:00'})
+            asof_result=build_study(rows,market,out=Path(temp)/'asof',mode='asof',
+                cutoff='2026-12-14T19:00:00+08:00',
+                coverage={'start':'2026-12-11T15:00:00+08:00',
+                          'end':'2026-12-14T15:00:00+08:00'})
+            self.assertEqual(asof_result['manifest']['latest_complete_trade_date'],
+                             '2026-12-14')
+            self.assertTrue(all(event['decision_at']=='2026-12-14T19:00:00+08:00'
+                                for event in asof_result['events']))
             self.assertEqual(result['events'][0]['rules'],['optimism_up'])
             self.assertEqual(result['events'][0]['eligibility'],'reviewable')
             content=(result['path']/'local-evidence.jsonl').read_text('utf8')
@@ -151,6 +223,21 @@ class StudyEvents(unittest.TestCase):
             self.assertIn('message_id',content)
             with self.assertRaises(FileExistsError):
                 build_study(rows,market,out=Path(temp),mode='review')
+
+            changed=deepcopy(market)
+            changed['benchmarks']['market']['bars'][0]['pct_chg']=1.5
+            changed['benchmarks']['industry']=dict(code='000905.SH',ts_code='000905.SH',
+                kind='指数',bars=[dict(target='000905.SH',ts_code='000905.SH',
+                    date='2026-12-14',pct_chg=.8,fetched_at='2026-12-14T18:00:00+08:00',
+                    version='index-v2')],history=[])
+            changed['optional']={'adj_factor':[dict(target=symbol,ts_code='601318.SH',
+                api='adj_factor',date='2026-12-14',adj_factor=1.25,
+                fetched_at='2026-12-14T18:00:00+08:00',version='adj-v1')]}
+            changed_result=build_study(rows,changed,out=Path(temp)/'changed',mode='review',
+                coverage={'start':'2026-12-11T15:00:00+08:00',
+                          'end':'2026-12-14T15:00:00+08:00'})
+            self.assertNotEqual(result['manifest']['snapshot_id'],
+                                changed_result['manifest']['snapshot_id'])
 
 
 if __name__ == '__main__':

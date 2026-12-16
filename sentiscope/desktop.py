@@ -19,8 +19,6 @@ GREEN='#11594e'
 INK='#132f39'
 MUTED='#54707a'
 BG='#eef4f3'
-MODES={'联合研究（按需审查）':'auto','仅统计':'off','仅联合数据':'facts',
-       '单次研究':'single','独立复核':'independent'}
 
 
 class App:
@@ -30,7 +28,6 @@ class App:
         self.busy=False
         self.settings=None
         self.code=tk.StringVar()
-        self.mode=tk.StringVar(value='联合研究（按需审查）')
         self.threads=tk.BooleanVar()
         self.status=tk.StringVar(value='就绪')
         root.title('SentiScope   /   雪球研究工作台')
@@ -165,8 +162,6 @@ class App:
         box.focus_set()
         box.bind('<Return>',lambda _:self.nav(self.start))
         self.label('例如   601318   /   SH510300   /   BK0088',9)
-        self.label('研究模式',11,INK,True)
-        ttk.Combobox(self.body,textvariable=self.mode,state='readonly',values=list(MODES)).pack(fill='x',ipady=4)
         tk.Checkbutton(self.body,text='同时读取楼内回复（用时较长）',variable=self.threads,bg='white',fg=INK).pack(anchor='w',pady=8)
         self.button('采集最新讨论并分析',self.start,True)
         self.button('打开雪球选股 · 网页悬浮入口',self.browse)
@@ -197,12 +192,11 @@ class App:
         code=self.parse()
         if not code:
             return
-        mode=MODES[self.mode.get()]
         threads=self.threads.get()
         def ready(page):
             self.status.set('完成 · '+str(page.parent.name))
             os.startfile(page)
-        self.run('准备分析 '+code,lambda:w.analyze(code,self.settings,mode,threads,self.notify,resume),ready)
+        self.run('准备分析 '+code,lambda:w.analyze(code,self.settings,'auto',threads,self.notify,resume),ready)
 
     def latest(self):
         code=self.parse()

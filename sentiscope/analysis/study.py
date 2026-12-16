@@ -250,18 +250,42 @@ def build_study(rows,market,*,out,config=DEFAULT_CONFIG,mode='review',cutoff=Non
     windows=all_windows
     if mode=='fixture' and not fixture_segments:
         windows=[row for row in all_windows if row.get('kind')=='cycle']
+    elif mode=='fixture':
+        # Keep the fixture's established segment set stable. Half and rolling
+        # multi-day views are exercised by the synthetic windows suite.
+        windows=[row for row in all_windows if row.get('kind') not in ('half','multi')]
     # Fixture evidence is never inferred from a reduced audit export.
     if mode=='fixture':
         for event in events:
             if event['eligibility']=='reviewable':
                 raise ValueError('fixture 事件不得成为正式研究资格')
-    bars=[*market.get('history',[]),*market.get('bars',[])]
-    market_versions=sorted({(row.get('api'),row.get('ts_code'),row.get('date'),
-                             row.get('version'),row.get('fetched_at')) for row in bars},
-                           key=lambda values:tuple('' if value is None else str(value)
-                                                   for value in values))
-    input_hash=hashlib.sha256(json.dumps([rows,calendar,bars,config.as_dict(),mode,
-        cutoff.isoformat() if hasattr(cutoff,'isoformat') else cutoff],ensure_ascii=False,
+    target_rows=[*market.get('history',[]),*market.get('bars',[])]
+    benchmark_rows={}
+    for role,item in sorted((market.get('benchmarks') or {}).items()):
+        values=[*item.get('history',[]),*item.get('bars',[])]
+        benchmark_rows[role]=dict(code=item.get('code'),ts_code=item.get('ts_code'),
+            kind=item.get('kind'),status=item.get('status'),rows=values)
+    optional_rows={key:list(values) for key,values in sorted(
+        (market.get('optional') or {}).items())}
+    version_rows=[]
+    for role,values in [('target',target_rows),
+                        *((f'benchmark:{name}',item['rows'])
+                          for name,item in benchmark_rows.items()),
+                        *((f'optional:{name}',values)
+                          for name,values in optional_rows.items())]:
+        version_rows.extend((role,row.get('api'),row.get('ts_code'),row.get('date'),
+                             row.get('version'),row.get('fetched_at')) for row in values)
+    market_versions=sorted(set(version_rows),key=lambda values:tuple(
+        '' if value is None else str(value) for value in values))
+    market_identity=dict(symbol=market.get('symbol'),ts_code=market.get('ts_code'),
+        market=market.get('market'),source_status=market.get('source_status'),
+        status=market.get('status'),issues=market.get('issues',[]),
+        sources=market.get('sources',{}),coverage=market.get('coverage'),
+        calendar=calendar,target_rows=target_rows,benchmarks=benchmark_rows,
+        optional=optional_rows)
+    hash_payload=dict(rows=rows,market=market_identity,config=config.as_dict(),mode=mode,
+        cutoff=cutoff.isoformat() if hasattr(cutoff,'isoformat') else cutoff)
+    input_hash=hashlib.sha256(json.dumps(hash_payload,ensure_ascii=False,
         sort_keys=True,separators=(',',':'),default=str,allow_nan=False).encode('utf8')).hexdigest()
     snapshot_id=hashlib.sha256(json.dumps(dict(input_hash=input_hash,
         config_hash=config.fingerprint(),mode=mode,
@@ -269,13 +293,21 @@ def build_study(rows,market,*,out,config=DEFAULT_CONFIG,mode='review',cutoff=Non
         market_versions=[list(v) for v in market_versions]),ensure_ascii=False,
         sort_keys=True,separators=(',',':'),default=str,allow_nan=False).encode('utf8')).hexdigest()
     coverage=sorted(row['published_at'] for row in rows if row.get('published_at'))
+    complete_cycles=[row.get('trade_date') for row in all_windows
+        if row.get('kind')=='cycle' and row.get('is_complete',True)
+        and row.get('coverage_status') not in ('partial','gap')
+        and row.get('pct_chg') is not None]
+    latest_complete_trade_date=max(complete_cycles,default=None)
     manifest=dict(schema_version='study-1',symbol=symbol,market_type=market.get('market'),
         ts_code=market.get('ts_code'),is_proxy=bool(symbol.startswith('BK')),mode=mode,
         decision_at=cutoff.isoformat(timespec='seconds') if isinstance(cutoff,datetime) else None,
+        latest_complete_trade_date=latest_complete_trade_date,
         coverage=[coverage[0],coverage[-1]] if coverage else [],
         input_hash=input_hash,snapshot_id=snapshot_id,config=config.as_dict(),config_hash=config.fingerprint(),
         calendar_source=market.get('calendar_source','market_service_or_cache'),
         market_status=market.get('status','not_ready'),market_issues=market.get('issues',[]),
+        market_source_status=market.get('source_status','unknown'),
+        market_coverage=market.get('coverage',{}),
         sources=market.get('sources',{}),window_count=len(windows),event_count=len(events),
         selected_events=sum(event['selection']=='selected' for event in events),
         evidence_count=len(evidence),excluded=excluded,http_calls=0,
@@ -293,7 +325,7 @@ def build_study(rows,market,*,out,config=DEFAULT_CONFIG,mode='review',cutoff=Non
         _write_jsonl(staging/'events.jsonl',events)
         _write_jsonl(staging/'local-evidence.jsonl',[*evidence,*local])
         _write_jsonl(staging/'calendar.jsonl',calendar)
-        _write_jsonl(staging/'bars.jsonl',bars)
+        _write_jsonl(staging/'bars.jsonl',target_rows)
         with atomic_path(staging/'manifest.json') as temporary:
             temporary.write_text(json.dumps(_safe(manifest),ensure_ascii=False,sort_keys=True,
                                             indent=2,allow_nan=False),'utf8')
@@ -305,4 +337,4 @@ def build_study(rows,market,*,out,config=DEFAULT_CONFIG,mode='review',cutoff=Non
         if staging is not None and staging.exists():
             shutil.rmtree(staging)
     return dict(manifest=manifest,windows=windows,events=events,evidence=evidence,
-                local=local,market=market,path=destination)
+                local=local,market=market,rows=rows,path=destination)

@@ -64,7 +64,8 @@ def _events(decision=DECISION):
 
 def _manifest(mode='asof', decision=DECISION, snapshot='snap-a'):
     return dict(mode=mode,decision_at=decision,snapshot_id=snapshot,
-                symbol='SH600001',is_proxy=False)
+                symbol='SH600001',is_proxy=False,
+                latest_complete_trade_date='2026-12-18')
 
 
 class StudyOutcomesTests(unittest.TestCase):
@@ -197,6 +198,14 @@ class StudyOutcomesTests(unittest.TestCase):
                       _events()[0] | {'decision_at':'2026-12-19T15:01:00+08:00'}):
             with self.subTest(event=event),self.assertRaises(ValueError):
                 self._track(events=[event])
+
+    def test_only_latest_complete_reviewable_selected_asof_event_is_registered(self):
+        valid=_events()[0]
+        blocked=dict(valid,event_id='evt-blocked',eligibility='blocked',
+                     selection='not_selected')
+        stale=dict(valid,event_id='evt-stale',trade_date='2026-12-17')
+        rows=self._track(events=[valid,blocked,stale])
+        self.assertEqual({row['event_id'] for row in rows},{'evt-a'})
 
     def test_same_snapshot_and_horizon_is_idempotent_and_revision_is_appended(self):
         original=self._track()

@@ -189,7 +189,7 @@ class Recovery(unittest.TestCase):
             s.annotate(self.rows, self.db, source, provider=self.provider, key='dummy')
         original = {p.name:p.read_bytes() for p in source.iterdir()}
         with chdir(self.root), patch('sys.argv', ['sentiscope','BK9999','--resume',str(source),
-                                                  '--offline','--discussion','off']), \
+                                                  '--offline']), \
                 patch('socket.socket.connect', side_effect=AssertionError('network')), \
                 patch('requests.get', side_effect=AssertionError('network')), \
                 patch('requests.post', side_effect=AssertionError('network')):

@@ -49,9 +49,19 @@ def study_fixture(row):
         manifest=dict(symbol=row['symbol'],market_type='个股',ts_code='601318.SH',
             is_proxy=False,mode='review',decision_at=None,coverage=['2026-12-10','2026-12-11'],
             calendar_source='service',market_status='missing_benchmark',
-            market_issues=['missing_benchmark'],granularity='cycle',window_count=1,
+            market_issues=['missing_benchmark'],
+            granularity=dict(kind='multi',span=3,short_sample=False,reason='sample'),window_count=1,
             event_count=1,selected_events=1,http_calls=2,snapshot_id='snapshot-hash'),
-        windows=[window],events=[event],evidence=[dict(evidence_id='Q001',event_id=identifier,
+        windows=[window,dict(window,window_id='half:am',kind='half',S=.2,E=.1,B=None,
+                    trade_date='2026-12-11',start='2026-12-11T09:30:00+08:00',
+                    end='2026-12-11T11:30:00+08:00'),
+                 dict(window,window_id='hour:am',kind='hour',S=.3,E=None,B=None,
+                    trade_date='2026-12-11',start='2026-12-11T09:30:00+08:00',
+                    end='2026-12-11T10:30:00+08:00'),
+                 dict(window,window_id='multi:3',kind='multi',span=3,S=.4,E=.2,B=None,
+                    trade_date='2026-12-11',start='2026-12-08T15:00:00+08:00',
+                    end='2026-12-11T15:00:00+08:00')],
+        events=[event],evidence=[dict(evidence_id='Q001',event_id=identifier,
             window_id=event['window_id'],symbol=row['symbol'],text='看好后市',sentiment='积极',
             price='涨',action='无',action_time='无',category='post_excerpt')],
         local=[dict(evidence_id='Q001',event_id=identifier,uid=uid(row),
@@ -104,6 +114,11 @@ class StudyReport(unittest.TestCase):
         self.assertEqual(outcome['entry_open'],100)
         self.assertNotIn('secret_url',outcome)
         self.assertIn('观察收益',page_text)
+        self.assertEqual(study['manifest']['granularity']['kind'],'multi')
+        self.assertEqual({row['kind'] for row in study['time_series']},
+                         {'cycle','half','hour','multi'})
+        self.assertIn('id="studyGrain"',page_text)
+        self.assertNotIn('[object Object]',page_text)
 
     def test_empty_fixture_report_has_zero_stats_and_historical_marker(self):
         study=dict(status='ready',manifest=dict(symbol='BK0088',market_type='板块',

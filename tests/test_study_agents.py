@@ -62,6 +62,21 @@ def answer(role='A', event_id='evt_sample'):
 
 
 class StudyAgents(unittest.TestCase):
+    def test_role_prompts_publish_the_complete_return_contract(self):
+        required_a=('"event_id"','"hypothesis"','"metric_ids"','"evidence_ids"',
+                    '"alternative"','"missing"','"control"','"falsifier"')
+        required_b=('"event_id"','"concern"','"counter"','"metric_ids"',
+                    '"evidence_ids"','"check"')
+        for field in required_a:
+            self.assertIn(field,A_PROMPT)
+        for field in required_b:
+            self.assertIn(field,B_PROMPT)
+        for prompt in (A_PROMPT,B_PROMPT):
+            self.assertIn('additionalProperties',prompt)
+            self.assertIn('示例',prompt)
+        self.assertIn('none_found',B_PROMPT)
+        self.assertIn('industry',A_PROMPT)
+
     def test_packet_is_whitelisted_limited_and_redacts_untrusted_excerpt(self):
         study=sample_study()
         study['evidence'][0]['text']=(
@@ -107,6 +122,21 @@ class StudyAgents(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_finding(value,packet,stage='A' if 'hypothesis' in value else 'B'
                                      if 'concern' in value else 'A')
+
+    def test_attention_event_packet_has_valid_heat_and_price_evidence_without_sentiment(self):
+        study=sample_study()
+        event=study['events'][0]
+        event.update(rules=['attention_jump'],metric_ids=['M009'],
+                     metric_facts={'M009':dict(value=20,numerator=20,denominator=None,
+                         unit='posts',source='xueqiu_posts',quality_status='ok')})
+        current=next(row for row in study['windows'] if row['window_id']==event['window_id'])
+        current.update(total=20,pct_chg=1.2)
+        packet=make_packet(event,study['windows'],study['evidence'],
+                           config=study['manifest']['config'])
+        ids={row['metric_id'] for row in packet['metrics']}
+        self.assertTrue({'M009','M004'}<=ids)
+        finding=answer('A') | {'metric_ids':['M009','M004']}
+        self.assertEqual(validate_finding(finding,packet,stage='A'),finding)
 
     def test_no_reviewable_event_causes_zero_requests(self):
         study=sample_study(eligibility='describe')
@@ -236,6 +266,48 @@ class StudyAgents(unittest.TestCase):
             self.assertEqual(switched['http_calls'],1)
             self.assertEqual(post.call_count,2)
 
+    def test_distinct_events_in_one_snapshot_have_independent_cache_entries(self):
+        study=sample_study(review_required=False)
+        second=dict(study['events'][0],event_id='evt_second')
+        study['events'].append(second)
+        study['evidence'].append(dict(study['evidence'][0],event_id='evt_second'))
+        responses=[answer('A','evt_sample'),answer('A','evt_second')]
+        def post(url,*,json,**kwargs):
+            response=Mock(status_code=200)
+            response.json.return_value={'choices':[{'message':{
+                'content':jsonlib(responses.pop(0))}}],'usage':{}}
+            return response
+        with tempfile.TemporaryDirectory() as folder, \
+                patch('sentiscope.providers.opencode.requests.post',side_effect=post) as request:
+            first=run_study(study,provider=Provider(GO,'m1'),key='secret',offline=False,
+                agent_mode='single',budget=6,cache=Path(folder))
+            restored=run_study(study,provider=Provider(GO,'m1'),key=None,offline=True,
+                agent_mode='single',budget=6,cache=Path(folder))
+            self.assertEqual(len(list(Path(folder).glob('*.json'))),2)
+        self.assertEqual(request.call_count,2)
+        self.assertEqual(first['http_calls'],2)
+        self.assertEqual(restored['http_calls'],0)
+        for event_id in ('evt_sample','evt_second'):
+            self.assertEqual(restored['agents'][event_id]['researcher']['status'],'cached')
+            self.assertEqual(restored['agents'][event_id]['researcher']['finding']['event_id'],event_id)
+
+    def test_same_event_packet_change_does_not_reuse_prior_finding_offline(self):
+        study=sample_study(review_required=False)
+        with tempfile.TemporaryDirectory() as folder:
+            response=Mock(status_code=200)
+            response.json.return_value={'choices':[{'message':{
+                'content':jsonlib(answer('A'))}}],'usage':{}}
+            with patch('sentiscope.providers.opencode.requests.post',return_value=response) as post:
+                first=run_study(study,provider=Provider(GO,'m1'),key='secret',offline=False,
+                    agent_mode='single',budget=6,cache=Path(folder))
+                study['evidence'][0]['text']='另一个已脱敏的研究引文'
+                offline=run_study(study,provider=Provider(GO,'m1'),key=None,offline=True,
+                    agent_mode='single',budget=6,cache=Path(folder))
+            self.assertEqual(post.call_count,1)
+            self.assertEqual(first['agents']['evt_sample']['researcher']['status'],'complete')
+            self.assertEqual(offline['agents']['evt_sample']['researcher']['status'],
+                             'offline_cache_miss')
+
     def test_corrupt_cache_is_preserved_and_skipped(self):
         study=sample_study(review_required=False)
         with tempfile.TemporaryDirectory() as folder:
@@ -244,7 +316,9 @@ class StudyAgents(unittest.TestCase):
             provider=Provider(GO,'m1')
             make_packet(study['events'][0],study['windows'],study['evidence'],
                 config=study['manifest']['config'],snapshot_id='snapshot-sample')
-            key=_cache_key('snapshot-sample','researcher',provider,'config-v1')
+            packet=make_packet(study['events'][0],study['windows'],study['evidence'],
+                config=study['manifest']['config'],snapshot_id='snapshot-sample')
+            key=_cache_key(packet,'researcher',provider,'config-v1')
             bad=cache/(key+'.json')
             bad.write_text('{broken','utf8')
             with warnings.catch_warnings(record=True) as caught, \

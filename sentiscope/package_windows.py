@@ -82,7 +82,7 @@ def build():
     args = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onedir', '--windowed',
             '--name', 'SentiScope', '--specpath', str(build_dir),
             '--workpath', str(build_dir/'build'), '--distpath', str(build_dir/'dist'), '--paths', str(root)]
-    for file in ('template.html', 'style.css', 'report.js', 'text.js', 'text.css'):
+    for file in ('template.html', 'style.css', 'report.js', 'chart.js', 'text.js', 'text.css'):
         args.extend(['--add-data', str(root/'sentiscope/reporting'/file)+':sentiscope/reporting'])
     subprocess.run([*args, 'sentiscope/desktop.py'], cwd=root, check=True)
     return release(root, build_dir, packages)

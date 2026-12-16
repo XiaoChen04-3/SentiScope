@@ -236,6 +236,7 @@ def annotate(rows, db, out, infer=True, provider=None, key=None, label_source=No
                 candidates.append(json.loads(hit[0]))
             except (ValueError, TypeError):
                 pass
+        pending_candidate = None
         for candidate in candidates:
             if not isinstance(candidate, dict) or not all(
                     k in candidate for k in ('symbol', 'namespace', 'message_id', 'model', 'rules', 'input_hash')):
@@ -245,14 +246,21 @@ def annotate(rows, db, out, infer=True, provider=None, key=None, label_source=No
             if not infer and requested is None and candidate.get('model'):
                 expected = rules_for(Provider(provider.base, candidate['model']))
             expected_hash = digest(expected+json.dumps(item, ensure_ascii=False))
-            if (candidate.get('rules') == expected and candidate.get('input_hash') == expected_hash
+            valid_pair = (candidate.get('rules') == expected and candidate.get('input_hash') == expected_hash
                     and (not infer and requested is None or candidate.get('model') == provider.model)
                     and validate_label_pair(candidate, r, lookup,
                                             expected_model=None if not infer and requested is None else provider.model,
-                                            expected_rules=expected)):
+                                            expected_rules=expected))
+            if valid_pair and candidate.get('sentiment') == '待处理':
+                pending_candidate = pending_candidate or candidate
+                continue
+            if valid_pair:
                 result[k] = candidate
                 result[k]['label_hash'] = label_hash(candidate)
                 break
+        if result[k]['sentiment'] == '待处理' and pending_candidate is not None:
+            result[k] = dict(pending_candidate)
+            result[k]['reason'] = pending_candidate.get('reason') or '保留待处理标签'
         if k in saved and saved[k].get('sentiment') != '待处理' and result[k]['sentiment'] == '待处理':
             reason = '旧标签规则、模型、输入摘要或引文失效'
             if label_source is None:

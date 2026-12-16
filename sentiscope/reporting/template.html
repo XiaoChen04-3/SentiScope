@@ -3,88 +3,79 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SentiScope · 投资情绪</title>
+<meta name="sentiscope-template-version" content="__TEMPLATE_VERSION__">
+<title>SentiScope · 行情与情绪联合研究</title>
 <style>__STYLE__</style>
 </head>
 <body>
-<nav><div class="wrap flex">
- <strong class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#164941"/><path d="M6 18l5-7 5 5 6-9" stroke="#adf3d8" stroke-width="2.3" fill="none"/><circle cx="22" cy="7" r="2" fill="#fff"/></svg>SentiScope</strong>
- <button class="primary" id="browse"><svg width="16" height="16" aria-hidden="true"><rect x="1" y="2" width="14" height="12" rx="2" fill="none" stroke="currentColor"/><path d="M10 2v12" stroke="currentColor"/></svg>原文与证据</button>
-</div></nav>
-<main class="wrap">
- <header><h1 id="title"></h1><div class="sub" id="base"></div></header>
- <section id="relations">
-  <div class="flex"><h2>情绪、价格预期与交易</h2><select id="period" aria-label="分析日期"><option value="">全期汇总</option></select></div>
-  <div id="signals"></div>
-  <div id="pairs" aria-label="选择关联维度"></div>
-  <div class="joint"><div id="matrix"></div><div id="reading"></div></div>
-  <p class="sub">仅比较同一条发言里明确的正负方向。交易只含作者自述的当前买卖与加减仓。点击数字核查原文，样本少时请结合条数阅读。模型可能混淆交易意愿与实际操作，或混淆同一公司的不同上市证券。</p>
- </section>
- <section>
-  <div class="flex"><h2>三项指标的逐日变化</h2><span class="sub">左负右正 · 数值旁为计分条数</span></div>
-  <div id="series"></div>
-  <p class="sub">选择日期切换上方关联分析。空值表示缺少计分样本，首尾日可能不完整。三个指标的计分人群可能不同。</p>
- </section>
- <section>
-  <div class="flex"><h2>逐日情绪与行情</h2><span class="sub" id="market"></span></div>
-  <div class="brief">
-   <div><span>全期净情绪 S</span><b id="score"></b></div>
-   <div id="insight"></div>
+<header>
+ <div class="wrap row">
+  <div class="brand">
+   <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+    <rect width="32" height="32" rx="9" fill="#335de5"/>
+    <path d="M7 21v-6m6 9V9m6 12V12m6 5V6" stroke="white" stroke-width="3.2" stroke-linecap="round"/>
+   </svg>
+   SentiScope<span>行情与情绪联合研究</span>
   </div>
-  <div id="legend"></div>
-  <div id="grid" class="scroll"></div>
-  <p class="sub">选择日期查看当日原文。分布条按当日全部发言计算，灰色包含无法判断、无关及待处理。行情缺失时留空。</p>
- </section>
- <section id="studySection" hidden aria-labelledby="studyHeading">
-  <div class="flex"><h2 id="studyHeading">市场研究发现</h2><span class="sub" id="studyAgentStatus"></span></div>
-  <div id="studyStatus" class="study-status" aria-live="polite"></div>
-  <div id="studyMeta" class="study-meta"></div>
-  <div id="studyEvents"></div>
-  <details id="studyOutcomes" class="study-outcomes" hidden>
-   <summary>事后观察结果 · 与初始研究依据分开</summary>
-   <div id="studyOutcomeRows"></div>
-   <p class="sub">收益以未计成本和滑点的观察价格计算；未验证可成交性。基准指数仅作比较，不代表可直接交易。</p>
-  </details>
-  <p class="sub">模型文字为待检验假设，不是交易指令。界面折叠只影响显示；来源原文是否被截断会单独标注。</p>
- </section>
- <section>
-  <h2>交易行为核查</h2>
-  <p id="actions"></p><div id="actionList"></div>
- </section>
- <details class="method" id="authorComparison" hidden>
-  <summary>列表净情绪 · 作者降权与官方账号对照</summary>
-  <p class="sub">仅统计列表主帖。按北京时间，同一作者每天有 n 条计分发言，每条权重为 1/√n。官方账号须经认证且说明含官方账号、官方帐号或官方发布。综合列同时排除这些账号，并对粉丝达到 1 万且去除转述后正文达到 1000 字的发言再乘 0.8。</p>
-  <div class="scroll" tabindex="0"><table id="authorScores"></table></div>
-  <p class="sub">表中计数均为发言条数。资料齐全表示已获取认证状态和粉丝数。高粉长文不含已识别的官方发言。综合值只应用有数据支持的调整，缺少对应资料时单项显示“—”。未识别为官方的账号中仍可能包含机构。主指标保持发言等权。</p>
- </details>
- <details class="method">
-  <summary>数据来源与计算方法</summary>
-  <div id="scope"></div>
-  <p id="method"></p>
-  <p>净情绪 S =（积极 − 消极）÷（积极 + 消极 + 中性）。混合评价保留正反两面，单列且不计分。全期按发言等权。无可计分样本时留空，日变化只比较相邻自然日。</p>
-  <p>净预期 E =（涨 − 跌）÷（涨 + 跌 + 平）。净交易倾向 B =（买入 + 加仓 − 卖出 − 减仓）÷ 当前四类操作总数。两两关联只取各自方向明确的交集，排除中性、持平和混合。三项同向表示三个方向均为正或均为负。每条发言计一次，无法代表交易金额或投资者人数。</p>
-  <p>一次标注分别判断情绪、行为和价格预期。程序校验原文引文，不用关键词否决行为。历史操作、计划与条件分别记录。模型可能误读转述或个股观点，结果未经独立人工验收。</p>
-  <p>按北京时间发帖日对照 Tushare 日线。首尾日期可能不完整。盘后发言不能用于预测当日收盘，样本不代表所有投资者。</p>
- </details>
- <footer>导出数据　<a href="daily_signals.csv">逐日指标</a><a href="joint.csv">联合分布</a><a href="summary.csv">情绪汇总</a><a href="actions.csv">行为分布</a><a href="audit.csv">逐条审计</a></footer>
+  <div class="flex">
+   <button type="button" id="btnMethod">
+    <svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true">
+     <circle cx="10" cy="10" r="8"/><path d="M10 9v6m0-10v2"/>
+    </svg>研究口径
+   </button>
+   <button type="button" class="primary" id="btnExport">
+    <svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true">
+     <path d="M10 2v10m-4-4 4 4 4-4M3 12v5h14v-5"/>
+    </svg>导出数据
+   </button>
+  </div>
+ </div>
+</header>
+<main>
+ <div class="row intro">
+  <div id="introTitle"></div>
+  <div class="flex" id="targetSwitcher"></div>
+ </div>
+ <div class="stats" id="stats"></div>
+ <nav id="nav" role="tablist" aria-label="研究视图"></nav>
+ <div id="view" role="tabpanel">
+  <div class="grid">
+   <div class="panel" id="chartPanel"><div class="row"><h2>行情与情绪走势</h2><div class="flex"><select id="studyGrain" aria-label="研究时序粒度"></select><div class="seg" id="seg"></div></div></div><div id="legend" class="legend"></div><div id="chart"></div><div id="hint" class="hint"></div></div>
+   <div class="panel focus" id="focus"></div>
+  </div>
+  <div class="panel section" id="list"></div>
+ </div>
+ <footer class="row" id="footer"></footer>
 </main>
 <dialog id="drawer" aria-labelledby="drawerTitle">
- <div class="panel"><div class="flex"><h2 id="drawerTitle">原文与证据</h2><button id="close" aria-label="关闭侧栏">×</button></div>
- <input id="search" type="search" placeholder="搜索原文或雪球 ID" aria-label="搜索原文或雪球 ID">
- <div class="filters">
- <select id="day" aria-label="日期"><option value="">全部日期</option></select>
- <select id="sent" aria-label="情绪"><option value="">全部情绪</option></select>
- <select id="price" aria-label="价格预期"><option value="">全部预期</option></select>
- </div><div class="filters">
- <select id="relation" aria-label="关联筛选"><option value="">全部关联</option></select>
- <select id="action" aria-label="行为"><option value="">全部行为</option><option value="yes">有行为</option><option value="trade">当前买卖</option></select>
+ <div class="drawer-head row">
+  <h2 id="drawerTitle">详情</h2>
+  <button type="button" class="arrow" id="close" aria-label="关闭">✕</button>
  </div>
- <div class="flex"><span id="matches" class="sub" aria-live="polite"></span><button id="reset">清空筛选</button></div>
- </div>
- <div id="results"></div><button id="more">再看 20 条</button>
+ <div id="drawerBody"></div>
+ <template id="messagesFilterTpl">
+  <div class="drawer-panel">
+   <input id="search" type="search" placeholder="搜索原文或雪球 ID" aria-label="搜索原文或雪球 ID">
+   <div class="filters">
+    <select id="scopeFilter" aria-label="发言类型"></select>
+    <select id="day" aria-label="日期"><option value="">全部日期</option></select>
+    <select id="sent" aria-label="情绪"><option value="">全部情绪</option></select>
+   </div>
+   <div class="filters">
+    <select id="price" aria-label="价格预期"><option value="">全部预期</option></select>
+    <select id="relation" aria-label="关联筛选"><option value="">全部关联</option></select>
+    <select id="action" aria-label="行为"><option value="">全部行为</option></select>
+   </div>
+   <div class="row"><span id="matches" class="sub" aria-live="polite"></span><button type="button" id="resetFilters" class="link">清空筛选</button></div>
+  </div>
+  <div id="results"></div>
+  <button type="button" id="more" hidden>再看 20 条</button>
+ </template>
 </dialog>
 <script type="application/json" id="data">__REPORT__</script>
 <style>__TEXT_STYLE__</style>
 <script>__TEXT_HELPERS__</script>
+<script>__CHART__</script>
 <script>__SCRIPT__</script>
-</body></html>
+</body>
+</html>

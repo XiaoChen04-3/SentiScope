@@ -119,10 +119,38 @@ class StudyWorkflow(unittest.TestCase):
         self.assertIn('研究数据校验失败',html)
         self.assertFalse((report.parent/'study'/'events.jsonl').exists())
 
-    def test_cli_rejects_mixed_study_and_legacy_modes(self):
-        with patch('sys.argv',['sentiscope','SH601318','--study','facts','--discussion','off']):
-            with self.assertRaises(SystemExit):
-                cli_main()
+    def test_asof_report_uses_only_cutoff_messages_and_market_rows(self):
+        first=message()
+        future=dict(message(),message_id='future',root_id='future',
+            published_at='2100-01-02T12:00:00+08:00',
+            observed_at='2100-01-02T12:01:00+08:00',text='未来信息')
+        replies={0:dict(self.reply[0]),1:dict(self.reply[0])}
+        replies[1]['evidence']='未来信息'
+        market=market_data()
+        market['bars'].append(dict(target='SH601318',ts_code='601318.SH',
+            date='2100-01-02',fetched_at='2100-01-02T18:00:00+08:00',
+            open=100,high=102,low=99,close=101,pre_close=100,pct_chg=1,vol=10))
+        market['calendar'].append(dict(cal_date='21000102',is_open=1,
+            pretrade_date='21000101',fetched_at='2100-01-02T18:00:00+08:00'))
+        with patch('sentiscope.providers.opencode.request',return_value=(replies,0)):
+            report=analyze_target('SH601318',[first,future],self.root/'asof',
+                self.root/'asof.db',self.root/'market',provider=self.provider,key='dummy',
+                online_name=False,prices=lambda *args:market,study_mode='facts',
+                study_cutoff='2099-12-31T23:59:00+08:00')
+        page=report.read_text('utf8')
+        payload=json.loads(page.split('id="data">',1)[1].split('</script>',1)[0])
+        self.assertEqual([row['message_id'] for row in payload['messages']],['1'])
+        self.assertNotIn('未来信息',page)
+        self.assertNotIn('2100-01-02',json.dumps(payload['days'],ensure_ascii=False))
+        study=json.loads((report.parent/'study'/'manifest.json').read_text('utf8'))
+        self.assertEqual(study['coverage'],['2026-12-11T12:00:00+08:00',
+                                            '2026-12-11T12:00:00+08:00'])
+
+    def test_cli_removes_mode_selection_flags(self):
+        for flag in (['--study','facts'],['--discussion','off']):
+            with patch('sys.argv',['sentiscope','SH601318',*flag]):
+                with self.assertRaises(SystemExit):
+                    cli_main()
 
 
 if __name__ == '__main__':

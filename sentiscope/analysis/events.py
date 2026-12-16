@@ -96,39 +96,61 @@ def join_market(windows, market, *, config=None):
         row['ts_code']=ts_code
         row['is_proxy']=bool(symbol and symbol.startswith('BK'))
         row['market_status']=market.get('status','not_ready')
+        row['market_source_status']=market.get('source_status','unknown')
+        row['market_coverage']=market.get('coverage',{})
         row['market_issues']=sorted(issues)
         if source.get('kind')!='cycle':
             results.append(row)
             continue
+        day_key=source.get('trade_date','').replace('-','')
+        date_row=calendar.get(day_key)
+        row['market_event_status']='complete'
+        row['market_event_coverage']=dict(calendar=bool(date_row),target_bar=False,
+                                          target_return=False)
+        if date_row is None:
+            row['market_event_status']='missing_calendar_date'
+        elif int(date_row.get('is_open',1))!=1:
+            row['market_event_status']='not_trading_day'
         current=target.get(source.get('trade_date'))
         if current is None:
+            row['market_event_status']=('missing_calendar_date' if date_row is None else
+                'not_trading_day' if int(date_row.get('is_open',1))!=1 else 'missing_target_bar')
             row['quality_flags']=sorted(set(row['quality_flags']+['missing_target_bar']))
             results.append(row)
             continue
+        row['market_event_coverage']['target_bar']=True
         row['ts_code']=current.get('ts_code')
         for field in ('open','high','low','close','pre_close','vol','amount','turnover_rate'):
             row[field]=_finite(current.get(field))
         row['pct_chg']=_finite(current.get('pct_chg'))
+        row['market_event_coverage']['target_return']=row['pct_chg'] is not None
+        if row['pct_chg'] is None and row['market_event_status']=='complete':
+            row['market_event_status']='missing_target_return'
         opening,previous,close=row['open'],row['pre_close'],row['close']
         if opening is not None and previous is not None and opening>0 and previous>0:
             row['gap_pct']=100*(opening/previous-1)
         if opening is not None and close is not None and opening>0:
             row['intraday_pct']=100*(close/opening-1)
-        day_key=source['trade_date'].replace('-','')
-        date_row=calendar.get(day_key,{})
+        date_row=date_row or {}
         prior_date=date_row.get('pretrade_date')
         if prior_date:
             prior_iso=datetime.strptime(prior_date,'%Y%m%d').date().isoformat()
             prior=target.get(prior_iso)
             row['previous_pct_chg']=_finite(prior.get('pct_chg')) if prior else None
-        if row['previous_pct_chg'] is None:
+            row['previous_pct_status']=('available' if row['previous_pct_chg'] is not None
+                                        else 'missing_calendar_pretrade_bar')
+        else:
             prior_dates=[day for day in dates if day<source['trade_date']]
             if prior_dates:
                 row['previous_pct_chg']=_finite(target[prior_dates[-1]].get('pct_chg'))
+                row['previous_pct_status']=('available' if row['previous_pct_chg'] is not None
+                                            else 'missing_prior_pct_chg')
         market_series=benchmark_rows.get('market',{}).get(source['trade_date'])
         industry_series=benchmark_rows.get('industry',{}).get(source['trade_date'])
         row['market_pct']=_finite(market_series.get('pct_chg')) if market_series else None
         row['industry_pct']=_finite(industry_series.get('pct_chg')) if industry_series else None
+        row['market_event_coverage']['market_benchmark']=market_series is not None
+        row['market_event_coverage']['industry_benchmark']=industry_series is not None
         if row['pct_chg'] is not None and row['market_pct'] is not None:
             row['excess_market_pp']=row['pct_chg']-row['market_pct']
         if row['pct_chg'] is not None and row['industry_pct'] is not None:
@@ -204,23 +226,28 @@ def _candidate(row,rule,config,extra=None):
         reason.append('fixture_only')
     else:
         eligibility='reviewable'
-        if row.get('pct_chg') is None or row.get('market_status') in (
-                'missing_target','missing_calendar','unsupported','not_ready','invalid',
-                'permission_denied'):
+        event_market_status=row.get('market_event_status')
+        if (row.get('pct_chg') is None or event_market_status in
+                ('missing_calendar_date','not_trading_day','missing_target_bar',
+                 'missing_target_return')):
             eligibility='blocked'
-            reason.append('missing_calendar' if row.get('market_status')=='missing_calendar'
-                          else 'missing_target')
+            reason.append('missing_calendar' if event_market_status in
+                          ('missing_calendar_date','not_trading_day') else 'missing_target')
         if row.get('S') is None:
-            eligibility='describe'
+            if eligibility!='blocked':
+                eligibility='describe'
             reason.append('missing_sentiment')
         if row.get('market_pct') is None and row.get('industry_pct') is None:
-            eligibility='describe'
+            if eligibility!='blocked':
+                eligibility='describe'
             reason.append('benchmark_missing')
         if row.get('authors',0)<_cfg(config,'authors_min',5):
-            eligibility='describe'
+            if eligibility!='blocked':
+                eligibility='describe'
             reason.append('small_author_count')
         if row.get('key_coverage') is None or row.get('key_coverage',0)<_cfg(config,'author_coverage_min',.8):
-            eligibility='describe'
+            if eligibility!='blocked':
+                eligibility='describe'
             reason.append('author_coverage_low')
         if row.get('decision_at') is None and row.get('mode')=='asof':
             eligibility='blocked'
@@ -246,6 +273,10 @@ def _candidate(row,rule,config,extra=None):
                                   row.get('window_id',''),rule),
                symbol=row['symbol'],window_id=row.get('window_id'),trade_date=row['trade_date'],
                kind=row['kind'],mode=row.get('mode'),decision_at=row.get('decision_at'),
+               market_status=row.get('market_status'),
+               market_source_status=row.get('market_source_status'),
+               market_event_status=row.get('market_event_status'),
+               market_event_coverage=row.get('market_event_coverage'),
                rule_version=_cfg(config,'rule_version','study-1'),
                rules=[rule],metric_ids=metric_ids,quality_flags=sorted(set(row.get('quality_flags',[]))),
                eligibility=eligibility,reason_codes=sorted(set(reason)),review_required=False,
@@ -303,7 +334,7 @@ def detect_events(windows, *, config=None):
         prior_cycles=[item for item in cycles[:index] if item.get('is_complete',True)
                       and item.get('pct_chg') is not None]
         previous_pct=_finite(row.get('previous_pct_chg'))
-        if previous_pct is None and prior_cycles:
+        if previous_pct is None and prior_cycles and not row.get('previous_pct_status'):
             previous_pct=_finite(prior_cycles[-1].get('pct_chg'))
         pre=next((item for item in rows if item.get('kind')=='pre'
                   and item.get('trade_date')==row.get('trade_date')

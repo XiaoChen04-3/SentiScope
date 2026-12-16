@@ -446,21 +446,25 @@ def load_market(symbol,start,end,*,cache,token,offline,cutoff=None,config=None):
     end_limit=min(end_limit,datetime.now(CN).date())
     if end_limit<start:
         return dict(symbol=symbol,bars=[],history=[],calendar=[],benchmarks={},sources={},
-                    status='not_ready',issues=['cutoff_before_start'])
+                    status='not_ready',source_status='not_available',coverage={},
+                    issues=['cutoff_before_start'])
     try:
         api,ts_code,kind=series(symbol)
     except ValueError:
         return dict(symbol=symbol,bars=[],history=[],calendar=[],benchmarks={},sources={},
-                    status='unsupported',issues=['unsupported_target'])
+                    status='unsupported',source_status='unsupported',coverage={},
+                    issues=['unsupported_target'])
     market_code=str(_config_value(config,'market_code','000300.SH')).upper()
     if market_code==symbol:
         return dict(symbol=symbol,bars=[],history=[],calendar=[],benchmarks={},sources={},
-                    status='invalid',issues=['self_benchmark_not_allowed'])
+                    status='invalid',source_status='invalid',coverage={},
+                    issues=['self_benchmark_not_allowed'])
     try:
         benchmark_api,benchmark_ts,benchmark_kind=series(market_code)
     except ValueError:
         return dict(symbol=symbol,bars=[],history=[],calendar=[],benchmarks={},sources={},
-                    status='invalid',issues=['invalid_market_code'])
+                    status='invalid',source_status='invalid',coverage={},
+                    issues=['invalid_market_code'])
     warmup_days=int(_config_value(config,'warmup_calendar_days',240))
     request_start=start-timedelta(days=warmup_days)
     exchange=_calendar_exchange(ts_code)
@@ -644,10 +648,43 @@ def load_market(symbol,start,end,*,cache,token,offline,cutoff=None,config=None):
         status='missing_benchmark'
     else:
         status='ok'
+    def coverage(expected,observed):
+        expected,observed=int(expected),int(observed)
+        return dict(expected=expected,observed=observed,
+                    ratio=round(observed/expected,6) if expected else None,
+                    complete=bool(expected) and observed>=expected)
+    requested_days=(end_limit-start).days+1
+    requested_calendar={row['cal_date'] for row in calendar
+        if start.strftime('%Y%m%d')<=row['cal_date']<=end_limit.strftime('%Y%m%d')}
+    market_coverage=dict(
+        calendar=coverage(requested_days,len(requested_calendar)),
+        target=coverage(len(required_target),sum(day in target_days for day in required_target)),
+        benchmark=coverage(len(required_target),sum(day in benchmark_days
+                                                   for day in required_target)))
+    if 'industry' in benchmarks:
+        industry_days={row['date'].replace('-','') for row in
+                       (*benchmarks['industry']['bars'],*benchmarks['industry']['history'])}
+        market_coverage['industry']=coverage(len(required_target),sum(
+            day in industry_days for day in required_target))
+    for api,values in optional.items():
+        days={row['date'].replace('-','') for row in values}
+        market_coverage[api]=coverage(len(required_target),sum(day in days
+                                                               for day in required_target))
+    source_tokens={token.strip() for value in sources.values()
+                   for token in str(value).split(',')}
+    if blocked:
+        source_status=blocked
+    elif 'service' in source_tokens:
+        source_status='service_available'
+    elif source_tokens & {'cache','legacy_cache','study_cache'}:
+        source_status='cache_only'
+    else:
+        source_status='not_available'
     return dict(symbol=symbol,ts_code=ts_code,market=kind,calendar=calendar,
                 calendar_exchange=exchange,bars=target_bars,history=history,
                 benchmarks=benchmarks,optional=optional,
-                sources=sources,status=status,issues=sorted(set(issues)),
+                sources=sources,status=status,source_status=source_status,
+                coverage=market_coverage,issues=sorted(set(issues)),
                 request_start=request_start.isoformat(),request_end=end_limit.isoformat(),
                 warmup_sessions=len(history))
 

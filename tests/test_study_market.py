@@ -76,6 +76,29 @@ class StudyMarket(unittest.TestCase):
         self.assertEqual(loaded['status'], 'missing_calendar')
         self.assertEqual(loaded['sources']['target'], 'legacy_cache')
 
+    def test_market_status_separates_source_health_and_partial_coverage(self):
+        calendar=[dict(cal_date='20261210',is_open=1,pretrade_date='20261209'),
+                  dict(cal_date='20261211',is_open=1,pretrade_date='20261210')]
+        target=[dict(target='SH601318',ts_code='601318.SH',date='2026-12-11',
+                     open=10,high=11,low=9,close=10.5,pre_close=10,pct_chg=5)]
+        benchmark=[dict(target='000300.SH',ts_code='000300.SH',date=day,
+                        open=10,high=11,low=9,close=10.5,pre_close=10,pct_chg=1)
+                   for day in ('2026-12-10','2026-12-11')]
+        def read_market(cache,code,ts_code,api,start,end,cutoff=None):
+            return (target if code=='SH601318' else benchmark),['legacy_cache'],[]
+        with patch.object(market,'_read_calendar_cache',return_value=(calendar,[])), \
+                patch.object(market,'_read_market_cache',side_effect=read_market), \
+                patch.object(market,'_read_optional_cache',return_value=([],[])):
+            loaded=market.load_market('SH601318',date(2026,12,10),date(2026,12,11),
+                cache=self.cache,token=None,offline=True,
+                config={'include_optional':False})
+        self.assertEqual(loaded['status'],'missing_target')
+        self.assertEqual(loaded['source_status'],'cache_only')
+        self.assertEqual(loaded['coverage']['target'],
+                         {'expected':2,'observed':1,'ratio':.5,'complete':False})
+        self.assertEqual(loaded['coverage']['benchmark'],
+                         {'expected':2,'observed':2,'ratio':1.0,'complete':True})
+
     def test_request_assembly_sorts_calendar_and_target_and_benchmark(self):
         trade_fields = ['exchange', 'cal_date', 'is_open', 'pretrade_date']
         bar_fields = ['ts_code', 'trade_date', 'open', 'high', 'low', 'close',

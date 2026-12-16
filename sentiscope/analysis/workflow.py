@@ -76,21 +76,36 @@ def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
         if not isinstance(market_data,dict):
             market_data=dict(symbol=code,bars=[],history=[],calendar=[],benchmarks={},
                              optional={},sources={},status='not_ready',
+                             source_status='not_available',coverage={},
                              issues=['market_unavailable'])
         study_view=None
         report_market=market_data
+        report_rows=data
+        if study_cutoff is not None:
+            try:
+                from sentiscope.analysis.study import _asof_rows, _available_market
+                report_rows,_=_asof_rows(data,study_cutoff)
+                report_market=_available_market(market_data,study_cutoff)
+            except (TypeError,ValueError,KeyError):
+                # An invalid cutoff or timestamp must fail closed for the report.
+                report_rows=[]
+                report_market=dict(symbol=code,ts_code=market_data.get('ts_code'),
+                    bars=[],history=[],calendar=[],benchmarks={},optional={},sources={},
+                    status='not_ready',source_status='not_available',coverage={},
+                    issues=['asof_filter_failed'])
         try:
             from sentiscope.analysis.study import build_study
             result=build_study(data,market_data,out=out,config=study_config,
                 mode='asof' if study_cutoff is not None else 'review',cutoff=study_cutoff)
             report_market=result.get('market',market_data)
+            report_rows=result.get('rows',report_rows)
             agent_status=('facts_only' if study_mode in ('facts','auto') else
                           'agents_not_available_until_t06')
             study_view=dict(manifest=result['manifest'],windows=result['windows'],
                 events=result['events'],evidence=result['evidence'],local=result['local'],status='ready',
                 agent_status=agent_status)
             if result['manifest'].get('market_status')!='ok':
-                study_view['pricing_note']='行情缺失，未开展定价研究'
+                study_view['pricing_note']='整体行情覆盖存在缺口；事件资格按各交易日数据判定'
             if study_mode in ('single','auto','independent'):
                 try:
                     from sentiscope.analysis.study_agents import run_study
@@ -113,8 +128,9 @@ def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
             study_view=dict(status='error',
                 error_title='研究数据校验失败' if isinstance(exc,ValueError) else '研究暂不可用',
                 error=reason,market_warning=market_error)
-            report_market=market_data
-        report=render(data,out,market,market_data=report_market,study=study_view)
+            if study_cutoff is not None:
+                study_view['manifest']=dict(symbol=code,mode='asof',decision_at=study_cutoff)
+        report=render(report_rows,out,market,market_data=report_market,study=study_view)
     else:
         if prices and market_data is None:
             # The legacy callback can have populated the flat cache already.

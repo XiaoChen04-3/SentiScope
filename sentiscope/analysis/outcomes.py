@@ -146,6 +146,10 @@ def _validate_scope(events,market,manifest):
         decision=cn_datetime(manifest.get('decision_at'))
     except (TypeError,ValueError):
         raise ValueError('asof 快照缺少带时区 decision_at') from None
+    try:
+        latest_complete=date.fromisoformat(manifest['latest_complete_trade_date']).isoformat()
+    except (KeyError,TypeError,ValueError):
+        raise ValueError('asof 快照缺少 latest_complete_trade_date') from None
     symbol=market.get('symbol')
     if (not symbol or market.get('market')!='个股' or market.get('is_proxy')
             or not re.fullmatch(r'(SH|SZ|BJ)\d{6}',str(symbol).upper())):
@@ -167,7 +171,7 @@ def _validate_scope(events,market,manifest):
             raise ValueError('事件 decision_at 无效') from None
         if event_decision!=decision:
             raise ValueError('事件与快照 decision_at 不一致')
-    return decision
+    return decision,latest_complete
 
 
 def _pending(event,manifest,decision,observed_at,horizon,reason,entry_at=None,end_at=None):
@@ -341,13 +345,17 @@ def track_outcomes(events,market,*,manifest,observed_at,existing=(),revision=Fal
     The market index is a comparison series only; it is never a tradable target.
     """
     events=list(events)
-    decision=_validate_scope(events,market,manifest)
+    decision,latest_complete=_validate_scope(events,market,manifest)
     try:
         observed_at=cn_datetime(observed_at)
     except (TypeError,ValueError):
         raise ValueError('observed_at 必须是带时区时间') from None
     if observed_at<decision:
         raise ValueError('观察时间早于研究 decision_at')
+    events=[event for event in events if event.get('mode')=='asof'
+        and event.get('eligibility')=='reviewable'
+        and event.get('selection')=='selected'
+        and event.get('trade_date')==latest_complete]
     calendar_map,calendar_days,calendar_conflicts=_calendar_state(market,observed_at)
     target,target_conflicts,factors,factor_conflicts,benchmark,benchmark_conflicts=_series(
         market,observed_at)

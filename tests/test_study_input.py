@@ -6,9 +6,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sentiscope.analysis.sentiment import LABEL_FIELDS, label_hash, payload, uid
+from sentiscope.analysis.sentiment import (LABEL_FIELDS, annotate, connect, label_hash,
+    payload, rules_for, uid)
 from sentiscope.analysis.study_replay import load_fixture, replay_fixture
-from sentiscope.messages import digest, read
+from sentiscope.messages import digest, read, write
+import sentiscope.providers.opencode as flash
 
 
 class StudyFixtureInput(unittest.TestCase):
@@ -149,6 +151,31 @@ class ProductionLabelPairing(unittest.TestCase):
                                              self.reply, lookup))
         tampered = dict(self.label, evidence='不同的引文')
         self.assertFalse(validate_label_pair(tampered, self.reply, lookup))
+
+    def test_partial_pending_label_survives_consecutive_offline_recovery(self):
+        lookup={uid(row):row for row in self.messages}
+        item=payload(self.reply,lookup)
+        provider=flash.PROVIDER
+        pending=dict(symbol='SH601318',namespace='comment',message_id='2',
+            model=provider.model,rules=rules_for(provider),input_hash=digest(
+                rules_for(provider)+json.dumps(item,ensure_ascii=False)),
+            sentiment='待处理',reason='响应中断')
+        with tempfile.TemporaryDirectory() as folder:
+            out=Path(folder)
+            write(out/'labels.jsonl',[pending])
+            db=connect(out/'labels.db')
+            try:
+                first=annotate(self.messages,db,out,infer=False)
+                second=annotate(self.messages,db,out,infer=False)
+            finally:
+                db.close()
+            self.assertEqual(first[1]['sentiment'],'待处理')
+            self.assertEqual(second[1]['sentiment'],'待处理')
+            restored=next(row for row in read(out/'labels.jsonl')
+                          if row.get('message_id')=='2')
+            self.assertNotIn('evidence',restored)
+            self.assertNotIn('label_hash',restored)
+            self.assertEqual(restored['reason'],'响应中断')
 
 
 if __name__ == '__main__':
