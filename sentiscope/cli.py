@@ -20,6 +20,7 @@ def main():
     parser.add_argument('--open', dest='open_report',
                         action='store_true', help='生成后用默认浏览器打开报告')
     parser.add_argument('--study-cutoff', help='按北京时间复算的决策截止时间')
+    parser.add_argument('--threads', action='store_true', help='同时读取楼内回复')
     args = parser.parse_args()
     provider = key = None
     if not args.offline:
@@ -52,7 +53,7 @@ def main():
     elif args.offline:
         parser.error('无可用消息')
     else:
-        rows = crawl(code, out)
+        rows = crawl(code, out, threads=args.threads)
     if not rows:
         raise ValueError('无该标的消息')
     def study_market_policy(code, rows, out, folder):

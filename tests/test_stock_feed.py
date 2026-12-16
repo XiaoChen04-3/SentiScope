@@ -15,8 +15,7 @@ class FeedTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.args = SimpleNamespace(stock=["SH601166"], page=1, pages=3, count=10,
-                                    days=None, start=None, end=None, login=True,
-                                    login_timeout=10, out=Path(tmp.name))
+                                    login=True, login_timeout=10, out=Path(tmp.name))
         self.ctx = Mock()
         self.ctx.new_page.return_value.goto.return_value.status = 200
         self.ctx.new_page.return_value.context = self.ctx
@@ -103,6 +102,19 @@ class FeedTests(unittest.TestCase):
             run(self.ctx,self.args)
         self.assertEqual(self.report()["last_requested_page"],2)
         self.assertEqual(self.report()["exported"],1)
+
+    def test_limit_caps_exported_rows(self):
+        self.args.limit = 2
+        self.args.pages = 5
+        self.fetch.side_effect = lambda path, q: dict(
+            key=q["symbol"], page=q["page"], maxPage=10,
+            list=[dict(id=q["page"] * 10 + i, created_at=1700000000000 - i, text="test")
+                  for i in range(3)]
+        )
+        run(self.ctx, self.args)
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertEqual(self.report()["exported"], 2)
+        self.assertEqual(len(next(self.args.out.glob("*/*.jsonl")).read_text("utf8").splitlines()), 2)
 
 
 if __name__ == "__main__":

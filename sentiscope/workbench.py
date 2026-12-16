@@ -96,9 +96,9 @@ def collect(code,out,threads=False):
             if not logged_in(ctx):
                 wait_for_login(ctx,600)
             tab=ctx.new_page()
-            args=SimpleNamespace(page=1,pages=sys.maxsize,count=20,login=True)
+            args=SimpleNamespace(page=1,pages=sys.maxsize,count=20,limit=1000,login=True)
             folder=out/'list'
-            feed.collect(tab,code,args,folder,None,datetime.now(CN))
+            feed.collect(tab,code,args,folder)
             rows=[post(x) for x in read(folder/(code+'.jsonl'))]
             if threads:
                 rows=expand(Client(tab),rows,out,dict(symbol=code,threads={},list_folder='list'))

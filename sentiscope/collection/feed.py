@@ -5,7 +5,7 @@ import os
 import re
 import secrets
 import sys
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from sentiscope.collection.xueqiu import CST, normalize, stock
 from sentiscope.collection.session import Client, Error, sync_playwright, open_stock, wait_for_login, logged_in
@@ -44,11 +44,11 @@ def validate(data, code, n):
         raise ValueError(f"第 {n} 页为空，无法确认是否已到底")
 
 
-def collect(tab, code, args, folder, start, end):
+def collect(tab, code, args, folder):
     url = "https://www.xueqiu.com/S/" + code
+    limit = getattr(args, "limit", None)
     report = dict(symbol=code, source=url, params=query(code,args.page,args.count),
-                  start=start.isoformat() if start else None, end_exclusive=end.isoformat(),
-                  requested_pages=args.pages, pages=[], exported=0, stop="运行中")
+                  requested_pages=args.pages, limit=limit, pages=[], exported=0, stop="运行中")
     seen = set()
     # Without a configured shared secret, aliases are valid only inside this collection.
     salt = (os.environ.get("EFUNDS_AUTHOR_KEY") or secrets.token_hex(32)).encode()
@@ -92,13 +92,13 @@ def collect(tab, code, args, folder, start, end):
                 if row["id"] in seen:
                     continue
                 seen.add(row["id"])
-                if (start and t < start) or t >= end:
-                    continue
                 row.update(symbol_name=report["symbol_name"],page=n,observed_at=observed,truncated=item.get("truncated"),
                            text_source="text" if item.get("text") else "description" if item.get("description") else None)
                 rows.append(row)
             if len(seen)==old:
                 raise ValueError(f"第 {n} 页全部重复，停止采集")
+            if limit and report["exported"] + len(rows) > limit:
+                rows = rows[:limit - report["exported"]]
             append_rows(folder,code,rows)
             report["exported"] += len(rows)
             report["pages"].append(dict(page=n, received=len(dates), new=len(seen)-old,
@@ -106,8 +106,8 @@ def collect(tab, code, args, folder, start, end):
                                         newest=max(dates).isoformat(),maxPage=data.get("maxPage")))
             save()
             print(f"{code} 第 {n} 页，返回 {len(dates)} 条，保留 {len(rows)} 条，累计 {report['exported']} 条",flush=True)
-            if start and max(dates)<start:
-                report["stop"]="整页早于时间窗口，按时间排序停止"
+            if limit and report["exported"] >= limit:
+                report["stop"]=f"已采集 {limit} 条，停止翻页"
                 break
             if data.get("maxPage") and n>=int(data["maxPage"]):
                 report["stop"]="到达接口报告的页数上限"
@@ -122,49 +122,34 @@ def collect(tab, code, args, folder, start, end):
     print(report["stop"])
 
 
-def window(args, now):
-    midnight=now.replace(hour=0,minute=0,second=0,microsecond=0)
-    def day(d):
-        return datetime.combine(d,datetime.min.time(),tzinfo=CST)
-    end=midnight if args.days else day(args.end)+timedelta(days=1) if args.end else now
-    start=end-timedelta(days=args.days) if args.days else day(args.start) if args.start else None
-    if start and start>=end:
-        raise ValueError("请检查起止日期")
-    return start,end
-
-
 def run(context,args):
     if args.login:
         wait_for_login(context,args.login_timeout)
     now=datetime.now(CST)
-    start,end=window(args,now)
     tab=context.new_page()
     for code in dict.fromkeys(args.stock):
         folder=args.out.resolve()/f"{code}_{now:%Y%m%d_%H%M%S_%f}"
-        collect(tab,code,args,folder,start,end)
+        collect(tab,code,args,folder)
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stock",type=stock,nargs="+",help="一个或多个股票代码或雪球个股网址")
     parser.add_argument("--page",type=int,default=1,help="起始页")
-    parser.add_argument("--pages",type=int,default=1,help="最多连续读取几页")
-    parser.add_argument("--count",type=int,default=10,help="每页条数")
+    parser.add_argument("--pages",type=int,default=sys.maxsize,help="最多连续读取几页")
+    parser.add_argument("--count",type=int,default=20,help="每页条数")
+    parser.add_argument("--limit",type=int,default=1000,help="最多采集条数（0 表示不限）")
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument("--login",action="store_true",default=True,help="等待登录后自动采集（默认）")
     mode.add_argument("--guest",dest="login",action="store_false",help="匿名测试，不等待登录")
     parser.add_argument("--login-timeout",type=int,default=600,help="登录等待秒数")
-    parser.add_argument("--days",type=int,help="最近 N 个已结束的北京时间自然日")
-    parser.add_argument("--start",type=date.fromisoformat,help="开始日期 YYYY-MM-DD，含")
-    parser.add_argument("--end",type=date.fromisoformat,help="截至日期 YYYY-MM-DD，含")
     parser.add_argument("--out",type=Path,default=Path("stock_feed_data"))
     args=parser.parse_args()
-    if min(args.page,args.pages,args.count,args.login_timeout)<1 or (args.days is not None and args.days<1):
-        parser.error("页码、页数、条数、天数都须为正数")
-    if args.days and (args.start or args.end):
-        parser.error("--days 与 --start/--end 不能同时使用")
+    if min(args.page,args.pages,args.count,args.login_timeout)<1 or args.limit<0:
+        parser.error("页码、页数、条数、超时须为正数，采集上限不能为负数")
+    if args.limit == 0:
+        args.limit = None
     try:
-        window(args,datetime.now(CST))
         with sync_playwright() as pw:
             browser=pw.chromium.launch(channel="msedge",headless=False)
             try:

@@ -48,7 +48,7 @@ class Client:
         self.last = time.monotonic()
 
     def get(self, path, query, body=None):
-        time.sleep(max(0, self.last + 3 - time.monotonic()))
+        time.sleep(max(0, self.last + 1 - time.monotonic()))
         start = time.monotonic()
         status, obj = self.page.evaluate("""async ([url,form])=>{
           const r=await fetch(url,{method:form?'POST':'GET',credentials:'same-origin',

@@ -93,7 +93,7 @@ def expand(client, posts, out, state):
     return list(rows.values())
 
 
-def crawl(code, out):
+def crawl(code, out, *, threads=False):
     from sentiscope.collection import feed
     from sentiscope.collection.session import sync_playwright, Client, wait_for_login, open_stock
     checkpoint = out/'report.json'
@@ -111,17 +111,21 @@ def crawl(code, out):
                 now = datetime.now(CN)
                 folder = out/('list_'+now.strftime('%H%M%S%f'))
                 args = SimpleNamespace(
-                    page=1, pages=sys.maxsize, count=20, login=True)
-                feed.collect(tab, code, args, folder, None, now)
+                    page=1, pages=sys.maxsize, count=20, limit=1000, login=True)
+                feed.collect(tab, code, args, folder)
                 state['list_folder'] = folder.name
                 save_report(out, state)
-            else:
+            elif threads:
                 open_stock(tab, code)
             posts = [post(x) for x in read(
                 out/state['list_folder']/(code+'.jsonl'))]
-            state.update(posts=len(posts), stop='正在读取回复')
-            rows = expand(Client(tab), posts, out, state)
-            state.update(stop='已遍历可见列表与回复游标', messages=len(rows))
+            if threads:
+                state.update(posts=len(posts), stop='正在读取回复')
+                rows = expand(Client(tab), posts, out, state)
+                state.update(stop='已遍历可见列表与回复游标', messages=len(rows))
+            else:
+                rows = posts
+                state.update(posts=len(posts), stop='已遍历可见列表', messages=len(rows))
             save_report(out, state)
             return rows
         except Exception as exc:

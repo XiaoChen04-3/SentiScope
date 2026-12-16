@@ -6,7 +6,7 @@ import re
 import sys
 import hmac
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from sentiscope.collection.xueqiu import clean, symbol, safe_csv, CST
@@ -133,7 +133,6 @@ def run(page,args):
         raise ValueError('check entry or permissions')
     client = Client(page)
     now = datetime.now(CST)
-    end = now.replace(hour=0,minute=0,second=0,microsecond=0)
     dest = Path('reply_data') / f'{args.site}_{args.stock}_{now:%Y%m%d_%H%M%S_%f}.csv'
     print('CSV if rows found:',dest,flush=True)
     total = 0
@@ -148,8 +147,6 @@ def run(page,args):
                 if key in seen:
                     continue
                 seen.add(key)
-                if args.days and (not date or not end-timedelta(days=args.days)<=date<end):
-                    continue
                 salt=os.getenv('EFUNDS_AUTHOR_KEY')
                 src='xueqiu' if args.site=='xq' else 'eastmoney'
                 author=hmac.new(salt.encode(),f'{src}:{uid}'.encode(),'sha256').hexdigest() if uid and salt else None
@@ -181,7 +178,6 @@ if __name__=='__main__':
     parser.add_argument('--limit',type=int,default=5,help='maximum posts per run')
     parser.add_argument('--lists',type=int,default=1)
     parser.add_argument('--size',type=int,default=20)
-    parser.add_argument('--days',type=int,choices=[1,7,30])
     parser.add_argument('--login',action='store_true')
     a=parser.parse_args()
     if a.site=='guba' and a.lists!=1:

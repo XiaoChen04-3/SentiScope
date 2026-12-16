@@ -183,7 +183,7 @@ def main():
     parser.add_argument("symbols", nargs="+", type=symbol)
     parser.add_argument("--pages", type=int, default=1, help="每只股票最多请求页数")
     parser.add_argument("--count", type=int, default=10, help="每页请求条数")
-    parser.add_argument("--delay", type=float, default=3, help="请求间隔秒数")
+    parser.add_argument("--delay", type=float, default=1, help="请求间隔秒数")
     parser.add_argument("--out", type=Path, default=Path("xueqiu_data"))
     parser.add_argument("--cookie", action="store_true", help="在终端隐藏输入 Cookie，仅本次使用")
     parser.add_argument("--browser", action="store_true", help="使用独立 Edge 会话自动采集")
