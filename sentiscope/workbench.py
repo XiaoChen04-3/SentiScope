@@ -15,7 +15,6 @@ from sentiscope.collection.session import BASE, wait_for_login, logged_in, sync_
 from sentiscope.collection.xueqiu import stock
 from sentiscope.messages import CN, cn_range, read, write
 from sentiscope.providers.settings import Provider, select
-from sentiscope.discussion import execute, freeze
 
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home()))/'SentiScope'
 BUTTON = """() => {
@@ -110,10 +109,12 @@ def collect(code,out,threads=False):
 
 
 def analyze(code,settings,mode,threads,notify,resume=None):
-    from sentiscope.providers.market import fetch
+    from sentiscope.providers.market import fetch, load_market
     provider,key,token=settings
     notify('验证模型服务')
     select(provider.models(key),provider.model)
+    study_mode={'仅统计':'off','仅联合数据':'facts','联合研究（按需审查）':'auto',
+                '单次研究':'single','独立复核':'independent','debate':'independent'}.get(mode,mode)
     out=fork_run(resume) if resume else HOME/'runs'/(code+'_'+datetime.now(CN).strftime('%Y%m%d_%H%M%S_%f'))
     out.mkdir(exist_ok=True,parents=True)
     if resume:
@@ -122,6 +123,10 @@ def analyze(code,settings,mode,threads,notify,resume=None):
         notify('正在打开专用 Edge，首次使用请登录雪球')
         rows=collect(code,out,threads)
     def market_policy(code, rows, out, market):
+        if study_mode!='off':
+            notify('读取行情与交易日历')
+            return load_market(code,*cn_range(rows),cache=market,token=token,
+                               offline=False)
         market.mkdir(exist_ok=True, parents=True)
         if not token:
             return
@@ -130,9 +135,6 @@ def analyze(code,settings,mode,threads,notify,resume=None):
             fetch(code,*cn_range(rows),market/(code+'_'+out.name+'.jsonl'),token)
         except (ValueError,RuntimeError,OSError):
             notify('行情暂不可用，继续生成报告')
-    def review_policy(out):
-        notify('正在复核证据与研究结论')
-        execute(out,freeze(out),provider,key,mode=mode)
     return analyze_target(code, rows, out, HOME/'labels.db', HOME/'market',
         provider=provider, key=key, label_source=(resume/'labels.jsonl') if resume else None, prices=market_policy,
-        review=None if mode=='off' else review_policy, notify=notify)
+        review=None,study_mode=study_mode,notify=notify)

@@ -72,16 +72,19 @@ def request(secret,items,note='',*,prompt=PROMPT,parser=None,provider=PROVIDER):
     return (parser or parse)(content,items),usage.get('total_tokens')
 
 
-def complete(secret, prompt, text, max_tokens=4096, provider=PROVIDER):
+def complete(secret, prompt, text, max_tokens=4096, provider=PROVIDER, *,
+             before_request=None, session=None):
     body = dict(model=provider.model, temperature=0, max_tokens=max_tokens,
                 response_format={'type':'json_object'},
                 messages=[dict(role='system',content=prompt),dict(role='user',content=text)])
     headers = {'Authorization':'Bearer '+secret}
     if provider.base in ROUTES.values():
-        headers['x-opencode-session'] = SESSION
+        headers['x-opencode-session'] = session or SESSION
         if provider.model.startswith('deepseek'):
             body['thinking'] = {'type':'disabled'}
     for retry in range(3):
+        if before_request:
+            before_request()
         try:
             res=requests.post(provider.base+'/chat/completions',headers=headers,json=body,
                               allow_redirects=False,timeout=(12,110))

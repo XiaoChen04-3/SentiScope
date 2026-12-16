@@ -19,7 +19,8 @@ GREEN='#11594e'
 INK='#132f39'
 MUTED='#54707a'
 BG='#eef4f3'
-MODES={'单次分析':'single','双稿独立复核':'independent','一轮质询与裁决':'debate','仅统计':'off'}
+MODES={'联合研究（按需审查）':'auto','仅统计':'off','仅联合数据':'facts',
+       '单次研究':'single','独立复核':'independent'}
 
 
 class App:
@@ -29,7 +30,7 @@ class App:
         self.busy=False
         self.settings=None
         self.code=tk.StringVar()
-        self.mode=tk.StringVar(value='单次分析')
+        self.mode=tk.StringVar(value='联合研究（按需审查）')
         self.threads=tk.BooleanVar()
         self.status=tk.StringVar(value='就绪')
         root.title('SentiScope   /   雪球研究工作台')

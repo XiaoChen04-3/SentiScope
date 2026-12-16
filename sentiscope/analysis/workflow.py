@@ -5,6 +5,7 @@ import json
 
 from sentiscope.analysis.sentiment import annotate, connect
 from sentiscope.messages import atomic_path, write
+from sentiscope.messages import cn_range, safe_error
 from sentiscope.providers.instruments import resolve
 from sentiscope.reporting.report import render
 
@@ -28,7 +29,9 @@ def fork_run(source):
 
 def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
                    infer=True, online_name=True, resume=False, prices=None,
-                   review=None, notify=lambda message: None, label_source=None):
+                   review=None, notify=lambda message: None, label_source=None,
+                   study_mode='off', study_cutoff=None, study_config=None,
+                   offline=False):
     """Run the common stages with entry-point-specific market and review policies."""
     out, db_path, market = Path(out), Path(db_path), Path(market)
     if not rows or any(r['symbol'] != code for r in rows):
@@ -43,12 +46,80 @@ def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
     notify(f'正在标注 {name} · {len(rows)} 条发言')
     db = connect(db_path)
     try:
-        data = annotate(rows, db, out, infer=infer, provider=provider, key=key, label_source=label_source)
+        # Offline replay uses the model recorded with each validated label.
+        # Keep configured provider identity for research-cache lookup only.
+        label_provider=None if offline else provider
+        data = annotate(rows, db, out, infer=infer, provider=label_provider,
+                        key=key, label_source=label_source)
     finally:
         db.close()
+    market_data=None
+    market_error=None
     if prices:
-        prices(code, rows, out, market)
-    report = render(data, out, market)
-    if review:
+        try:
+            market_data=prices(code, rows, out, market)
+        except Exception as exc:
+            market_error=safe_error(exc,(key,))
+            notify('行情暂不可用，继续生成报告')
+    if study_mode not in ('off',None):
+        # A legacy market callback may have written a cache and returned None.
+        # Read that cache without another network request and use the same object
+        # for event construction and the report.
+        if not isinstance(market_data,dict):
+            try:
+                from sentiscope.providers.market import load_market
+                market_data=load_market(code,*cn_range(rows),cache=market,token=None,
+                    offline=True,cutoff=study_cutoff,config=study_config)
+            except Exception as exc:
+                market_error=market_error or safe_error(exc,(key,))
+                market_data=None
+        if not isinstance(market_data,dict):
+            market_data=dict(symbol=code,bars=[],history=[],calendar=[],benchmarks={},
+                             optional={},sources={},status='not_ready',
+                             issues=['market_unavailable'])
+        study_view=None
+        report_market=market_data
+        try:
+            from sentiscope.analysis.study import build_study
+            result=build_study(data,market_data,out=out,config=study_config,
+                mode='asof' if study_cutoff is not None else 'review',cutoff=study_cutoff)
+            report_market=result.get('market',market_data)
+            agent_status=('facts_only' if study_mode in ('facts','auto') else
+                          'agents_not_available_until_t06')
+            study_view=dict(manifest=result['manifest'],windows=result['windows'],
+                events=result['events'],evidence=result['evidence'],local=result['local'],status='ready',
+                agent_status=agent_status)
+            if result['manifest'].get('market_status')!='ok':
+                study_view['pricing_note']='行情缺失，未开展定价研究'
+            if study_mode in ('single','auto','independent'):
+                try:
+                    from sentiscope.analysis.study_agents import run_study
+                    agent_result=run_study(result,provider=provider,key=key,offline=offline,
+                        agent_mode=study_mode,budget=(study_config or {}).get('http_budget')
+                            if isinstance(study_config,dict) else getattr(study_config,'http_budget',None),
+                        notify=notify)
+                    study_view['agent_status']=agent_result['status']
+                    study_view['agents']=agent_result['agents']
+                    study_view['http_calls']=agent_result['http_calls']
+                    study_view['manifest']['http_calls']=agent_result['http_calls']
+                    study_view['manifest']['agent_status']=agent_result['status']
+                except Exception as exc:
+                    study_view['agent_status']='facts_only_model_error'
+                    study_view['agent_error']=safe_error(exc,(key,))
+            if market_error:
+                study_view['market_warning']=market_error
+        except Exception as exc:
+            reason=safe_error(exc,(key,))
+            study_view=dict(status='error',
+                error_title='研究数据校验失败' if isinstance(exc,ValueError) else '研究暂不可用',
+                error=reason,market_warning=market_error)
+            report_market=market_data
+        report=render(data,out,market,market_data=report_market,study=study_view)
+    else:
+        if prices and market_data is None:
+            # The legacy callback can have populated the flat cache already.
+            pass
+        report = render(data, out, market)
+    if review and study_mode in ('off',None):
         review(out)
     return report
