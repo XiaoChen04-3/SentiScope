@@ -35,6 +35,18 @@
   <div id="grid" class="scroll"></div>
   <p class="sub">选择日期查看当日原文。分布条按当日全部发言计算，灰色包含无法判断、无关及待处理。行情缺失时留空。</p>
  </section>
+ <section id="studySection" hidden aria-labelledby="studyHeading">
+  <div class="flex"><h2 id="studyHeading">市场研究发现</h2><span class="sub" id="studyAgentStatus"></span></div>
+  <div id="studyStatus" class="study-status" aria-live="polite"></div>
+  <div id="studyMeta" class="study-meta"></div>
+  <div id="studyEvents"></div>
+  <details id="studyOutcomes" class="study-outcomes" hidden>
+   <summary>事后观察结果 · 与初始研究依据分开</summary>
+   <div id="studyOutcomeRows"></div>
+   <p class="sub">收益以未计成本和滑点的观察价格计算；未验证可成交性。基准指数仅作比较，不代表可直接交易。</p>
+  </details>
+  <p class="sub">模型文字为待检验假设，不是交易指令。界面折叠只影响显示；来源原文是否被截断会单独标注。</p>
+ </section>
  <section>
   <h2>交易行为核查</h2>
   <p id="actions"></p><div id="actionList"></div>

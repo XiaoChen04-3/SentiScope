@@ -10,6 +10,7 @@ from sentiscope.reporting.report import render
 from sentiscope.reporting.discussion import render as discussion
 from sentiscope.research.viewer import render as research
 from sentiscope.messages import write
+from sentiscope.analysis.sentiment import uid
 
 
 @unittest.skipUnless(os.getenv('SENTISCOPE_BROWSER_TEST') == '1', 'requires local Edge')
@@ -24,7 +25,36 @@ class Browser(unittest.TestCase):
                          text=long+str(i), sentiment='积极', evidence='长中文内容', action='无',
                          model='模型' * 80, url='https://example.com/'+'x'*300, is_truncated=(i==1))
                     for i in range(2)]
-            report = render(rows, root, root)
+            reply=dict(rows[1],message_type='reply',parent_id='1',root_id='1',
+                       text='REPLY WITH THE SAME MESSAGE ID',url='https://xueqiu.com/1/3')
+            rows.append(reply)
+            study=dict(status='ready',agent_status='complete',
+                manifest=dict(symbol='BK9999',market_type='板块',ts_code='399997.SZ',
+                    is_proxy=True,mode='review',decision_at=None,
+                    coverage=['2026-01-01','2026-01-02'],calendar_source='service',
+                    market_status='ok',market_issues=[],granularity='cycle',window_count=1,
+                    event_count=1,selected_events=1,http_calls=1,snapshot_id='sample'),
+                windows=[dict(symbol='BK9999',window_id='cycle:2026-01-01',kind='cycle',
+                    trade_date='2026-01-01',start='2025-12-31T15:00:00+08:00',
+                    end='2026-01-01T15:00:00+08:00',total=2,scored=2,S=.5,E=None,B=None,
+                    pct_chg=1,market_pct=None,industry_pct=None,quality_flags=[],
+                    market_status='ok')],
+                events=[dict(event_id='evt_browser',symbol='BK9999',
+                    window_id='cycle:2026-01-01',trade_date='2026-01-01',kind='cycle',
+                    rules=['optimism_up'],metric_ids=['M001','M004'],
+                    metric_facts={'M001':dict(value=.5,numerator=1,denominator=2,
+                        unit='score',source='labels',quality_status='ok'),
+                        'M004':dict(value=1,numerator=None,denominator=None,unit='percent',
+                        source='target_daily',quality_status='ok')},
+                    eligibility='describe',reason_codes=['fixture_only'],quality_flags=[],
+                    review_required=False,selection='selected',evidence_ids=['Q001'],
+                    research_question=long)],
+                evidence=[dict(evidence_id='Q001',event_id='evt_browser',
+                    window_id='cycle:2026-01-01',symbol='BK9999',text=long,
+                    sentiment='积极',price='涨',action='无',action_time='无')],
+                local=[dict(evidence_id='Q001',event_id='evt_browser',uid=uid(rows[1]),
+                    message_id='1',namespace='post')],agents={})
+            report = render(rows, root, root, study=study)
             ref = root/'research'
             ref.mkdir()
             def table(name, records):
@@ -51,16 +81,18 @@ class Browser(unittest.TestCase):
                         local={'E1':dict(uid=long,url=None,published='今天',observed=None)},
                         threshold=.5, authors=0, excluded={}, review=[], layers=[])
             discussion(root/'discussion.html', snap, dict(turns={}, status='完成', question=long, trigger=[]))
-            browser = pw.chromium.launch(channel='msedge', headless=True)
+            browser = pw.chromium.launch(channel='msedge', headless=True, timeout=15000)
             try:
                 page = browser.new_page()
+                page.set_default_timeout(8000)
+                page.set_default_navigation_timeout(10000)
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 page.add_init_script("""Object.defineProperty(navigator,'clipboard',{value:{
                     writeText: async value => {window.copied=value}
                 }});""")
                 for file in (report, ref/'index.html', root/'discussion.html'):
-                    for width in (320, 768, 1280):
+                    for width in (320, 768, 1440):
                         page.set_viewport_size(dict(width=width, height=900))
                         page.goto(file.as_uri())
                         for zoom in (1, 2):
@@ -68,6 +100,13 @@ class Browser(unittest.TestCase):
                             self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'),
                                             (file.name, width, zoom))
                 page.goto(report.as_uri())
+                page.locator('#studyEvents').get_by_role('button',name='Q001').click()
+                page.locator('#results details').first.locator('summary').click()
+                self.assertEqual(page.locator('#results article').count(),1)
+                self.assertIn(long+'1',page.locator('#results article').inner_text())
+                self.assertNotIn('REPLY WITH THE SAME MESSAGE ID',
+                                 page.locator('#results article').inner_text())
+                page.locator('#close').click()
                 page.locator('#browse').click()
                 page.locator('#search').fill('1')
                 page.locator('#results details').first.locator('summary').press('Enter')

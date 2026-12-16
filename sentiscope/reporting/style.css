@@ -103,6 +103,36 @@ nav{z-index:2}
 .axis i{position:absolute;height:100%;background:currentColor;border-radius:2px}
 .gauge small{color:var(--muted)}
 .track.selected,.track:not(.labels):hover{background:#eff8f5}
+.study-status{margin:12px 0;color:var(--muted)}
+.study-warning,.study-flags{color:#885328;background:#fff8eb;border-radius:7px;padding:7px 10px}
+.study-status>strong{display:inline-block;margin-right:10px;color:var(--ink)}
+.study-meta{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0 16px}
+.study-meta span{max-width:100%;overflow-wrap:anywhere;background:#f2f7f6;border-radius:7px;padding:6px 9px;color:var(--muted);font-size:12px}
+.study-empty{padding:15px;background:#f5f8f8;border-radius:8px}
+.study-card{border:1px solid var(--line);border-radius:10px;margin:10px 0;padding:12px 14px;min-width:0}
+.study-card>summary{overflow-wrap:anywhere;line-height:1.5}
+.study-card-body{min-width:0;padding-top:10px}
+.study-card-section{border-top:1px solid #eaf0f2;padding:9px 0;margin:5px 0;min-width:0}
+.study-card-section h3{font-size:14px;margin:0 0 7px;color:var(--muted)}
+.study-metric,.study-price{display:grid;grid-template-columns:minmax(0,1fr) minmax(90px,auto) minmax(65px,auto);gap:8px;align-items:center;padding:5px 2px;border-bottom:1px solid #eef2f3;min-width:0}
+.study-price{grid-template-columns:minmax(0,1fr) minmax(80px,auto)}
+.study-metric>*,.study-price>*{min-width:0;overflow-wrap:anywhere}
+.study-copy-row{margin:7px 0;min-width:0}
+.study-copy-row>strong{display:block;font-size:13px}
+.study-copy-row .preview-content{margin-top:3px}
+.study-evidence{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:start;padding:5px 0;min-width:0}
+.study-evidence .link{align-self:start}
+.study-evidence .preview-content{min-width:0}
+.study-outcomes{border-top:1px solid var(--line);margin-top:14px;padding-top:10px}
+.study-outcome-row{display:grid;grid-template-columns:1fr minmax(0,2fr);gap:5px 12px;padding:8px 0;border-bottom:1px solid #eef2f3;overflow-wrap:anywhere}
+.study-outcome-row span:last-child{grid-column:1/-1}
+@media(max-width:420px){
+ .study-card{padding:10px}
+ .study-metric{grid-template-columns:minmax(0,1fr) minmax(70px,auto);gap:4px}
+ .study-metric .sub{grid-column:1/-1;grid-row:2}
+ .study-metric strong{grid-column:2;grid-row:1}
+ .study-meta span{width:100%}
+}
 @media(max-width:850px){
  .joint{grid-template-columns:1fr;gap:12px}
  #signals>div{padding:0 9px}

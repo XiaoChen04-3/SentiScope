@@ -46,15 +46,18 @@ function button(parent, text, handler, cls) {
   node.onclick = handler;
   return node;
 }
-const dayLabel = day => days[0].day.slice(0,4)===days.at(-1).day.slice(0,4) ? day.slice(5) : day;
+const dayLabel = day => !days.length ? String(day ?? '') :
+  days[0].day.slice(0,4)===days.at(-1).day.slice(0,4) ? day.slice(5) : day;
 const title = data.name + ' · 投资情绪';
 document.title = title + ' | SentiScope';
 previewText(get('title'), title, 2);
-for(const value of ['雪球 · '+data.code,days[0].day+' 至 '+days.at(-1).day+'（北京时间）','列表 '+data.posts+' 条 · 楼内回复 '+data.replies+' 条'])add(get('base'),'span',value);
+const dateRange=days.length ? days[0].day+' 至 '+days.at(-1).day+'（北京时间）' :
+  data.study?.manifest?.mode==='fixture' ? '历史样例聚合数据' : '暂无自然日数据';
+for(const value of ['雪球 · '+data.code,dateRange,'列表 '+data.posts+' 条 · 楼内回复 '+data.replies+' 条'])add(get('base'),'span',value);
 get('market').textContent = data.market+' '+data.ts;
 get('score').textContent = fmt(overall.S);
 const peak = days.filter(d => d.S != null).sort((a,b) => b.S-a.S)[0];
-const change = days.at(-1).delta;
+const change = days.length ? days.at(-1).delta : null;
 const headline = !peak ? '暂无可计分的发言' : (days.length === 1 ? '仅覆盖一个自然日' :
   dayLabel(peak.day)+' 净情绪最高（'+fmt(peak.S)+'）') +
   (change == null ? '' : '，'+dayLabel(days.at(-1).day)+' 较前日'+(change>0?'上升 '+fmt(change):change<0?'回落 '+Math.abs(change).toFixed(3):'持平'));
@@ -97,9 +100,11 @@ for (const [label,val] of [['有行为','yes'],['当前买卖','trade'],['持有
   const n = messages.filter(r=>matchAction(r,val)).length;
   if(n)button(get('actionList'),label+' '+n,()=>openDrawer({action:val}));
 }
-get('scope').textContent = [messages.at(-1),messages[0]].map(r=>r.published_at.slice(0,19).replace('T',' ')).join(' 至 ') +
+get('scope').textContent = messages.length ?
+  [messages.at(-1),messages[0]].map(r=>r.published_at.slice(0,19).replace('T',' ')).join(' 至 ') +
   '，共 '+overall.total+' 条。无法判断 '+overall.unknown+' 条，无关 '+overall.unrelated+' 条，待处理 '+overall.pending+' 条。'+
-  (data.logged?'过滤、计数不符或未结束的线程共 '+data.flags+' 个。':'本地样本，无法验证完整覆盖。');
+  (data.logged?'过滤、计数不符或未结束的线程共 '+data.flags+' 个。':'本地样本，无法验证完整覆盖。') :
+  '该历史样例仅含脱敏聚合，不包含原始发言与作者资料。';
 previewText(get('method'), data.model.join('、'), 1);
 add(get('method'),'p','按单一标的判断作者的投资态度、本人行为和价格预期。仅保留当前正文可定位的证据，按语义区分本人观点、转述与行情回顾。');
 function matchAction(r,val) {
@@ -112,7 +117,9 @@ for(const [field,key] of [['sent','sentiment'],['action','action'],['price','pri
   for(const value of new Set(messages.map(r=>r[key])))if(value)get(field).add(new Option(value,value));
 }
 let limit=20;
+let studyMessageFilter=null;
 function openDrawer(values={}) {
+  if(!values.preserveStudy)studyMessageFilter=null;
   for(const id of ['day','sent','action','price','relation','search'])get(id).value=values[id]||'';
   if(!drawer.open)drawer.showModal();
   refresh();
@@ -125,6 +132,9 @@ function refresh() {
 function show() {
   const term=get('search').value.trim().toLowerCase();
   const selected=messages.filter(r=>
+    (!studyMessageFilter || (studyMessageFilter.uids.includes(r.uid) &&
+      (!studyMessageFilter.start || Date.parse(r.published_at)>=Date.parse(studyMessageFilter.start)) &&
+      (!studyMessageFilter.end || Date.parse(r.published_at)<Date.parse(studyMessageFilter.end)))) &&
     (!get('day').value || dateOf(r)===get('day').value) &&
     (!get('sent').value || r.sentiment===get('sent').value) &&
     (!get('price').value || r.price===get('price').value) &&
@@ -161,6 +171,190 @@ get('close').onclick=()=>drawer.close();
 drawer.onclick=e=>{if(e.target===drawer && e.clientX<drawer.getBoundingClientRect().left)drawer.close()};
 for(const id of ['day','sent','action','price','relation','search'])get(id).oninput=refresh;
 get('more').onclick=()=>{limit+=20;show()};
+
+function metricValue(value, unit='') {
+  if(value==null || !Number.isFinite(Number(value)))return '—';
+  const number=Number(value);
+  return (number>0?'+':'')+number.toFixed(3)+(unit==='percent'?'%':unit==='percentage_points'?' pp':'');
+}
+const metricNames={M001:'净情绪 S',M002:'净预期 E',M003:'自述交易倾向 B',
+  M004:'标的日涨跌',M005:'开盘缺口',M006:'开盘至收盘',M007:'市场基准',
+  M008:'相对市场变化',M009:'讨论条数'};
+const marketNames={ok:'行情完整',missing_calendar:'缺少交易日历',missing_target:'缺少标的日线',
+  missing_benchmark:'缺少比较基准',unsupported:'不支持的标的',not_ready:'行情未就绪',
+  permission_denied:'行情权限不足',rate_limited:'行情接口限频',invalid:'行情数据无效'};
+const reasonNames={insufficient_s:'情绪样本不足',insufficient_e:'预期样本不足',
+  insufficient_b:'行为样本不足',small_author_count:'可识别作者较少',
+  author_coverage_low:'作者键覆盖不足',single_author_concentration:'单一作者占比较高',
+  benchmark_missing:'缺少市场或行业基准',fixture_only:'历史样例，仅展示事实',
+  incomplete_window:'窗口不完整',time_unproven:'信息截止时间未证明'};
+const agentStatusNames={facts_only:'仅确定性事实',no_reviewable_events:'没有满足条件的事件',
+  complete:'研究员已完成',review_pending:'独立审查待完成',packet_too_large:'研究包超过字符预算',
+  offline_cache_miss:'离线缓存未命中',facts_only_model_error:'模型不可用，仅保留事实',
+  validation_failed:'模型结果未通过校验',request_budget_exhausted:'请求预算已用完',
+  'fixture facts only':'历史样例：仅确定性事实'};
+function addStudyText(parent,label,value,lines=2) {
+  if(value==null || value==='')return;
+  const row=add(parent,'div','','study-copy-row');
+  add(row,'strong',label);
+  previewText(add(row,'div'),value,lines);
+}
+function renderStudy(study) {
+  if(!study)return;
+  const section=get('studySection');
+  section.hidden=false;
+  const status=get('studyStatus'), meta=get('studyMeta'), root=get('studyEvents');
+  const manifest=study.manifest||{};
+  get('studyAgentStatus').textContent='研究状态 · '+
+    (agentStatusNames[study.agent_status]||agentStatusNames[study.status]||study.agent_status||'仅确定性事实');
+  if(study.status==='error'){
+    add(status,'strong',study.error_title||'研究暂不可用');
+    add(status,'p',study.error||'研究数据未通过校验');
+  }
+  const mode=manifest.mode==='fixture'?'历史样例':manifest.mode==='asof'?'按截止时间复算':'回顾模式';
+  if(manifest.mode==='fixture')add(status,'strong','历史样例 · 仅聚合验收，不代表模型结论');
+  const range=(manifest.coverage||[]).join(' 至 ')||'覆盖时间不可用';
+  const target=(manifest.symbol||data.code)+(manifest.is_proxy?' · '+(manifest.ts_code||'')+' 指数代理':' · '+(manifest.ts_code||''));
+  for(const value of [
+    '数据覆盖 · '+range,
+    '标的与映射 · '+target,
+    '窗口粒度 · '+(manifest.granularity||'未确定'),
+    '覆盖规模 · '+(manifest.window_count??0)+' 个窗口 · '+(manifest.event_count??0)+' 个候选事件',
+    '行情与日历 · '+mode+' · '+(marketNames[manifest.market_status]||manifest.market_status||'状态未知')+
+      ' · '+(manifest.calendar_source==='fixture_dates'?'本地样例日期':manifest.calendar_source||'来源未知'),
+    '信息截止 · '+(manifest.decision_at||'回顾时点；未登记 asof 截止')])add(meta,'span',value);
+  if(study.pricing_note)add(status,'p',study.pricing_note,'study-warning');
+  if(study.market_warning)add(status,'p','行情说明 · '+study.market_warning,'study-warning');
+  if(!study.events?.length){
+    add(root,'p',study.empty_reason||'该窗口未发现满足条件的事件','study-empty');
+    if(manifest.market_status && manifest.market_status!=='ok')
+      add(root,'p','价格研究受限 · '+(marketNames[manifest.market_status]||manifest.market_status),
+          'study-warning');
+    return;
+  }
+  study.events.forEach((event,index)=>{
+    const card=add(root,'details','','study-card');
+    if(index===0)card.open=true;
+    add(card,'summary',event.trade_date+' · '+(event.rules||[]).join(' / ')+' · '+
+      (event.eligibility==='reviewable'?'可复核':event.eligibility==='blocked'?'已阻断':'仅描述共现'));
+    const body=add(card,'div','','study-card-body');
+    const marks=[...(event.reason_codes||[]),...(event.quality_flags||[])];
+    const labels=[...new Set(marks.map(value=>reasonNames[value]||value))];
+    if(event.eligibility==='blocked')labels.unshift('不满足正式研究条件');
+    if(event.rules?.includes('pre_recovery'))labels.push('收盘后回顾，不能作为开盘前信号');
+    if(labels.length)add(body,'p',labels.join(' · '),'study-flags');
+
+    const facts=add(body,'section','','study-card-section');
+    add(facts,'h3','事实与分母');
+    for(const id of event.metric_ids||[]){
+      const value=event.metric_facts?.[id];
+      if(!value)continue;
+      const row=add(facts,'div','','study-metric');
+      add(row,'span',id+' · '+(metricNames[id]||id));
+      add(row,'span',value.numerator==null || value.denominator==null ?
+        '分母 —' : '分子 / 分母 '+value.numerator+' / '+value.denominator,'sub');
+      add(row,'strong',metricValue(value.value,value.unit));
+    }
+    const window=event.window||{};
+    const prices=add(body,'section','','study-card-section');
+    add(prices,'h3','价格和基准');
+    const priceValues=[['标的日涨跌',window.pct_chg,'percent'],['开盘缺口',window.gap_pct,'percent'],
+      ['开盘至收盘',window.intraday_pct,'percent'],['市场基准',window.market_pct,'percent'],
+      ['行业基准',window.industry_pct,'percent'],['相对市场变化',window.excess_market_pp,'percentage_points'],
+      ['相对行业变化',window.excess_industry_pp,'percentage_points']];
+    for(const [label,value,unit] of priceValues){
+      if(value==null && label!=='市场基准' && label!=='行业基准')continue;
+      const row=add(prices,'div','','study-price');
+      add(row,'span',label);add(row,'strong',metricValue(value,unit));
+    }
+    if(window.market_status && window.market_status!=='ok')
+      add(prices,'p','行情状态 · '+(marketNames[window.market_status]||window.market_status),'study-warning');
+    const evidence=event.evidence||[];
+    if(evidence.some(item=>item.uid))
+      button(prices,'查看本窗证据',()=>openStudyWindow(event),'link');
+
+    const roles=event.agents||{};
+    const a=roles.researcher;
+    const aFinding=a?.finding;
+    const hypothesis=add(body,'section','','study-card-section');
+    add(hypothesis,'h3','研究假设');
+    if(aFinding){
+      const modelLine=add(hypothesis,'p','','sub');
+      add(modelLine,'span','由 ');
+      previewText(modelLine,a.model||'已配置模型',1);
+      add(modelLine,'span',' 生成 · '+(a.tokens||0)+' tokens');
+      addStudyText(hypothesis,'解释',aFinding.hypothesis);
+    }else add(hypothesis,'p','未运行研究模型 · '+(a?.status||study.agent_status||'仅确定性事实'));
+
+    addStudyText(body,'另一种解释',aFinding?.alternative);
+    const b=roles.reviewer;
+    const bSection=add(body,'section','','study-card-section');
+    add(bSection,'h3','独立审查');
+    if(b?.finding){
+      add(bSection,'p','独立模型 · '+(b.model||'已配置模型')+' · '+b.finding.concern,'sub');
+      addStudyText(bSection,'反例与风险',b.finding.counter);
+      addStudyText(bSection,'区分检验',b.finding.check);
+    }else add(bSection,'p',b?.status==='review_pending'?'独立审查待完成':
+      b?.status==='skipped'?'研究结果未通过校验，未启动独立审查':
+      event.review_required?'需要独立审查 · '+(b?.status||'未执行'):'未触发独立审查');
+    const missing=aFinding?.missing||[];
+    if(missing.length)addStudyText(body,'待补证据',missing.map(value=>({market:'市场基准',
+      industry:'行业基准',history:'历史样本',fundamentals:'基本面资料',timing:'时间顺序',
+      authors:'作者覆盖',volume:'成交量',sample:'样本量',intraday:'盘中数据'}[value]||value)).join('、'));
+    addStudyText(body,'对照设计',aFinding?.control);
+    addStudyText(body,'反证条件',aFinding?.falsifier);
+    if(event.question)addStudyText(body,'研究问题',event.question);
+    if(evidence.length){
+      const evidenceBox=add(body,'section','','study-card-section');
+      add(evidenceBox,'h3','脱敏证据');
+      for(const item of evidence){
+        const row=add(evidenceBox,'div','','study-evidence');
+        if(item.uid)button(row,item.evidence_id,()=>openStudyEvidence(item.uid),'link');
+        else add(row,'span',item.evidence_id,'study-evidence-id');
+        previewText(add(row,'div'),item.text,2);
+      }
+    }
+    if(event.selection==='not_selected')add(body,'p','候选事件未进入本次模型调用队列','sub');
+  });
+  const outcomes=study.outcomes||[];
+  if(outcomes.length){
+    const details=get('studyOutcomes');
+    details.hidden=false;
+    const root=get('studyOutcomeRows');
+    for(const item of outcomes){
+      const row=add(root,'div','','study-outcome-row');
+      const statusNames={observed:'已观察',pending:'待成熟',unavailable:'不可用'};
+      const horizon=Number.isFinite(Number(item.horizon))?Number(item.horizon)+' 个交易日':'观察期';
+      add(row,'strong',horizon+' · '+(statusNames[item.status]||item.status||'状态未知')+
+        (item.revision?' · 修订 v'+item.revision:''));
+      add(row,'span','事件 '+(item.event_id||'—')+' · 快照 '+(item.snapshot_id||'—')+
+        ' · 决策 '+(item.decision_at||'—')+' · 入场 '+(item.entry_at||'—')+
+        ' · 结束 '+(item.end_at||'—')+' · 观察 '+(item.observed_at||'—'));
+      const percent=value=>value==null?null:Number(value)*100;
+      add(row,'span','标的观察收益 '+metricValue(percent(item.asset_return),'percent')+
+        ' · 基准参考 '+metricValue(percent(item.market_return),'percent')+
+        ' · 差值 '+metricValue(percent(item.excess_return),'percentage_points'));
+      add(row,'span','标的取价 '+metricValue(item.entry_open)+' → '+metricValue(item.exit_close)+
+        ' · 复权因子 '+metricValue(item.entry_adj_factor)+' → '+metricValue(item.exit_adj_factor)+
+        ' · 版本 '+(item.price_version||'—')+' / '+(item.adj_factor_version||'—'));
+      if(item.market_return!=null)add(row,'span','基准指数参考价 '+
+        metricValue(item.market_entry_open)+' → '+metricValue(item.market_exit_close)+
+        ' · 版本 '+(item.market_version||'—'));
+      if(item.reason_codes?.length)add(row,'span',item.reason_codes.join(' · '),'sub');
+    }
+  }
+}
+function openStudyEvidence(uid) {
+  studyMessageFilter={uids:[uid]};
+  openDrawer({preserveStudy:true});
+}
+function openStudyWindow(event) {
+  const window=event.window||{};
+  const uids=(event.evidence||[]).map(item=>item.uid).filter(Boolean);
+  studyMessageFilter={start:window.start,end:window.end,uids};
+  openDrawer({preserveStudy:true});
+}
+renderStudy(data.study);
 const axes = {
   sent:['投资情绪','积极','消极'], price:['价格预期','看涨','看跌'], trade:['当前交易','买入或加仓','卖出或减仓']
 };
