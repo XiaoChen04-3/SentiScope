@@ -1,6 +1,6 @@
 """Versioned configuration and shared deterministic study entry points."""
 from dataclasses import asdict, dataclass
-from datetime import date, datetime
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -12,7 +12,7 @@ from pathlib import Path
 from sentiscope.analysis.events import detect_events, join_market
 from sentiscope.analysis.sentiment import LABEL_FIELDS, validated_label_pairs
 from sentiscope.analysis.windows import aggregate, choose_granularity, make_windows
-from sentiscope.messages import atomic_path, cn_datetime, digest, read, redact
+from sentiscope.messages import atomic_path, cn_datetime, redact
 
 
 @dataclass(frozen=True)

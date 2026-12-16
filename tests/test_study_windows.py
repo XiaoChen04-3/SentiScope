@@ -1,7 +1,6 @@
 """Trading-window boundaries, aggregation conservation, and display density."""
 import unittest
 import tempfile
-from datetime import date
 from pathlib import Path
 
 from sentiscope.analysis.windows import aggregate, choose_granularity, make_windows

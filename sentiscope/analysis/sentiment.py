@@ -1,10 +1,8 @@
 """Single-target message store and independent sentiment/action annotation."""
 import sqlite3
-import os
 import json
 import re
 from datetime import datetime
-from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import sentiscope.providers.opencode as flash
 from sentiscope.providers import structured

@@ -1,99 +1,103 @@
 # SentiScope
 
-从雪球讨论中提取投资情绪，逐日对照行情，并在离线报告中追溯每条判断的证据。
+[![Python](https://img.shields.io/badge/Python-3.11%20~%203.12-blue.svg)](#安装)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Edge-0078D6.svg)](#桌面工作台)
+[![Report](https://img.shields.io/badge/Report-Offline%20HTML-335DE5.svg)](#离线报告)
 
-## 使用
+从雪球讨论中提取投资情绪、价格预期与自述交易行为，对齐 A 股日线与交易日历，输出可追溯原文证据的单文件离线研究报告。
 
-在仓库根目录打开 PowerShell。首次安装主流程所需依赖。
+## 核心特性
 
-~~~powershell
+- **定向采集与断点续传**：调用本机 Edge 持久化会话采集雪球主帖与可选楼内回复，支持 `report.json` 断点恢复与作者匿名代号（`EFUNDS_AUTHOR_KEY`）。
+- **三维独立标注与引文校验**：脱敏后独立识别**投资情绪**、**本人交易行为**与**价格预期**，非空判断须附带本人正文逐字引文，并通过 SQLite 幂等缓存复用于离线重算。
+- **交易日历窗口与行情对齐**：按北京时间左闭右开切分交易周期、盘前/盘中、半日与小时窗口，对接 Tushare 日线、交易日历、市场/行业基准及复权因子。
+- **确定性事件与受约束复核**：自动检测情绪与行情共现/背离等规则事件，支持 `--study-cutoff` 冻结时点（`asof`）、双盲 A/B 研究复核及独立后续观察收益账本。
+- **单文件离线报告与桌面端**：样式、SVG 图表与数据全部内联至 `index.html`，双击即可查看；提供 Windows 桌面工作台与免环境打包脚本。
+
+## 安装
+
+需要 Python `3.11 ~ 3.12`，在仓库根目录执行：
+
+```powershell
 py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install ".[collection]"
-~~~
+.\.venv\Scripts\python.exe -m pip install -e ".[collection]"
+```
 
-双击 **run_stock_feed.cmd**，输入单个股票或板块代码，例如 SH601166 或 BK0088。在 Edge 中登录雪球。程序遍历可见列表和回复，生成 runs 下的独立目录，成功后用默认浏览器打开 index.html。命令行不带 --open 时只写文件并打印路径。原有 pipeline.py 仍可使用。
+可选依赖组：`desktop`（Windows 桌面端与打包）、`research`（可选 BGE/ONNX 主题聚类）、`build`（锁定桌面依赖）。
 
-~~~powershell
-.\.venv\Scripts\python.exe -m sentiscope BK0088 --open
-~~~
+## 快速开始
 
-**在线流程会产生模型费用。** 遵守数据源条款和使用授权。缺少缓存时，规则脱敏后的发言及相关上下文会发送到 OpenCode，Tushare 接收标的和日期。按提示隐藏输入密钥，或预先设置 OPENCODE_API_KEY、TUSHARE_TOKEN。可选 EFUNDS_AUTHOR_KEY 用于生成作者代号。不要将密钥、浏览器会话、原文或运行目录提交到 Git。
+### 1. 离线试用（无需密钥与网络）
 
-### 离线试用与恢复
-
-~~~powershell
+```powershell
 .\.venv\Scripts\python.exe -m sentiscope BK0088 --input examples/demo.jsonl --offline --open
-~~~
+```
 
-示例包含两条模拟发言。没有模型缓存时显示待处理，不会调用外部服务。对已有运行目录使用 --resume 加目录路径。有 messages.jsonl 时复用本地消息，--offline 时仅查询本地标签与行情。复跑覆盖该目录中的派生报表，保留原始采集日志。缓存位于 .work 和 market_daily。
+### 2. 配置模型服务
 
-## 阅读报告
+支持兼容 `GET /models` 与 `POST /chat/completions` 的服务（远程地址需 HTTPS，默认模型 `deepseek-v4.1-flash`）：
 
-- **逐日情绪与行情**。点日期查看当天原文，点图例查看该类发言。发言按北京时间归日，日变化不跨缺失日期。中证白酒 399997.SZ 是 BK0088 的行情参照。
-- **原文与证据**。右侧抽屉支持日期、情绪、交易行为和原文或 ID 联合过滤。按 Esc 返回。HTML 内含全部原文，分享前请核对授权。查看报告只需 HTML，下载链接需要同目录 CSV。
-- **方法**。净情绪 S =（积极 − 消极）÷（积极 + 消极 + 中性）。混合计入可识别态度，不进入分母。未明确表达不视作中性。投资情绪、行为和价格预期分别判断。当前买卖仅为自述候选，不代表实际成交。
-- **输出**。summary.csv 提供全期、逐日、列表和楼内口径，actions.csv 记录行为及时间，audit.csv 提供原文证据。messages.jsonl 与 labels.jsonl 保留原始 ID。
-
-## 工程结构
-
-| 位置 | 责任 |
-|---|---|
-| sentiscope/cli.py | 参数、任务编排和报告启动 |
-| sentiscope/collection/ | 雪球会话、列表、楼内回复、断点和文件写入 |
-| sentiscope/messages.py | 消息读写、标准化及脱敏 |
-| sentiscope/analysis/ | 情绪识别、行为与价格预期标注、原文证据校验、SQLite 幂等缓存 |
-| sentiscope/providers/ | OpenCode 与 Tushare 接口 |
-| sentiscope/reporting/ | 日统计、CSV 导出、HTML 模板、样式与交互脚本，生成时内联 |
-| sentiscope/research/ | 可选的主题聚类、时间窗口与历史报告校验，日常流程不加载 |
-| tests/、examples/ | 离线测试与模拟输入 |
-
-独立命令使用 python -m 加模块名。sentiscope.collection.feed 可单独读取主帖，sentiscope.collection.replies 支持雪球或股吧楼内回复。sentiscope.research.workflow 首次编码需下载 BGE 模型，sentiscope.research.verify 用于校验研究快照。
-
-~~~powershell
-.\.venv\Scripts\python.exe -m pip install ".[research,collection,desktop]"
-.\.venv\Scripts\python.exe -m unittest discover
-~~~
-
-## 逐日指标与同条发言关联
-
-默认分析和离线复跑均生成以下文件。全期按发言等权，逐日按北京时间发布日归组。没有可计分样本时输出空值。
-
-| 文件 | 内容 |
-|---|---|
-| daily_signals.csv | 每标的、每天一行，包含情绪、预期、当前交易、交集条数和同日行情 |
-| joint.csv | 日期、情绪、价格预期、行为、行为时间的联合计数。保留历史、条件、计划和待处理行 |
-| summary.csv | 全期与逐日汇总，分全部、列表和楼内三种口径 |
-
-净情绪 S 沿用原定义，分母为 scored。净预期 E 为涨减跌除以涨、跌、平的合计 E_n。净交易倾向 B 为买入和加仓减去卖出和减仓的净数，除以当前四种操作的合计 B_n。持有和观望另计。行为按发言归日，无法据此确认成交时间或金额。
-
-sent_price、sent_trade、price_trade 分别统计情绪与预期、情绪与当前交易、预期与当前交易。仅当一条发言同时有两个明确方向时计入。积极、涨、买入或加仓为正方向，消极、跌、卖出或减仓为负方向。triple 要求三项都有方向。后缀 _n、_same、_diff 分别表示交集、完全同向和存在分歧的条数。三项交集也计入各对，不能相加。关联表展示同条共现，不推断因果或跨日预测。模型在同一次标注中产生三种标签，可能存在共同偏差。
-
-在 HTML 选择日期、维度与格子可定位对应原文。日线按发布日期并排展示，周末和缺失日不填值。采集首尾日通常不完整，不宜把小样本极值解释成稳定趋势。
-
-## 模型服务和讨论
-
-在仓库根目录运行。先查询服务实际返回的模型，再保存非密钥配置。默认模型为 deepseek-v4.1-flash。OpenCode Go 的示例如下。
-
-~~~powershell
+```powershell
 .\.venv\Scripts\python.exe -m sentiscope.providers.settings --base-url https://opencode.ai/zen/go/v1
 .\.venv\Scripts\python.exe -m sentiscope.providers.settings --base-url https://opencode.ai/zen/go/v1 --model deepseek-v4.1-flash --save
-~~~
+```
 
-可替换成兼容 GET /models 和 POST /chat/completions、支持 JSON 输出的服务根地址，包含所需的 /v1。远程地址要求 HTTPS。配置保存到用户目录 .sentiscope/provider.json，仅含 baseUrl、model、keyEnv。默认隐藏输入或读取 SENTISCOPE_API_KEY。自定义密钥环境变量名用 --key-env。临时覆盖可用 SENTISCOPE_BASE_URL、SENTISCOPE_MODEL、SENTISCOPE_KEY_ENV。更换服务时使用该服务专属密钥。显式指定的模型不可用时不会替换。在线主流程先校验服务，再启动采集。
+常用环境变量（也可在运行时隐藏输入）：`SENTISCOPE_API_KEY`（兼容 `OPENCODE_API_KEY`）、`TUSHARE_TOKEN`（拉取行情与日历）、`EFUNDS_AUTHOR_KEY`（可选作者代号盐值）。
 
-名称优先沿用同代码存档或采集到的雪球页面标题，在线可查腾讯行情和东方财富，最后从同代码雪球标签解析。未命中保留代码。支持带交易所前缀的沪深北证券和雪球板块。交易所 ETF 可查名称，不承诺场外基金或 ETF 日线覆盖。板块行情参照单独配置，不从证券名称推断。
+### 3. 在线采集与研究
 
-主流程默认先生成统计，再对一个样本持续性问题做单次分析。--discussion off 可仅生成统计。对于已有目录，建议单独执行以下命令，不会重抓或重新标注。将 $run 换成包含 messages.jsonl、labels.jsonl、summary.csv 的目录。
+支持沪深北代码（`SH601318`、`SZ000001`、`SH510300`）、雪球板块（`BK0088`）或雪球 `/S/...` 链接：
 
-~~~powershell
-$run = 'runs/BK0088_20261215_135310_788233'
-.\.venv\Scripts\python.exe -m sentiscope.discussion $run --mode debate
-.\.venv\Scripts\python.exe -m sentiscope.discussion $run --mode debate --offline
-~~~
+```powershell
+.\.venv\Scripts\python.exe -m sentiscope BK0088 --open
+```
 
-- single 仅 A。independent 在触发时执行 A、盲审 B 与 J。debate 再增加 B 质询、A 答复。默认每次最多 6 次逻辑调用，--budget 可调整。网络重试另计。--model-a、--model-b、--model-j 可以指定同一服务中的不同角色模型。
-- --question 传入一条待核主张，--dependency authors 表示依赖作者键，--dependency cause 表示依赖尚未接入的外部事实。--conflict E1 E2 用于研究员已核对同对象同期限的相反原文，需先查看同一快照的 ID。--threshold 默认 0.5。--cutoff 使用带时区时间，例如 2026-12-15T14:00:00+08:00。--previous 可记录上次裁决标识。
-- discussion/快照摘要/主张摘要 下查看 snapshot.json、turns.jsonl、runs.jsonl 和 HTML，只有通过裁判校验才产生 verdicts.jsonl。时序报告页脚提供最近一次回顾的入口。历史回放单独打开。离线同参数只读已有效的阶段并重新渲染，不请求服务。统计输入、模型、提示或上游发生变化会使相应缓存失效。
-- 发言按层抽取至多 64 条，每层最多一条，统计用全部合格记录。只向角色提供脱敏节选与统计，作者标识、雪球原链接及消息 ID 留在本地。模型费用以服务账单为准。历史回放按现有标签重算，不代表历史时刻已经运行过模型。
+也可双击 [run_stock_feed.cmd](run_stock_feed.cmd) 启动；已有运行目录可使用 `--resume <目录>`、`--offline`、`--study-cutoff <ISO时间>` 复算（生成新目录，不覆盖原数据）。
 
-实现见 [讨论调度](sentiscope/discussion.py)、[证据快照](sentiscope/analysis/snapshot.py) 和 [复核页](sentiscope/reporting/discussion.py)。
+### 4. 桌面工作台
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[desktop]"
+.\.venv\Scripts\python.exe -m sentiscope.desktop
+```
+
+## 离线报告
+
+`index.html` 可离线打开（CSV 下载需同目录文件），包含四个视图与右侧原文抽屉：
+
+- **研究概览**：汇总 `S`（净情绪）、`E`（净预期）、`B`（净交易倾向）与样本覆盖，收盘折线与讨论柱图联动，支持切换研究时序粒度与翻阅市场研究发现。
+- **窗口明细 / 作者对照 / 证据核查**：逐窗口核对数值、比较作者降权敏感性（`S_sqrt` / `S_combined`），以及按全部/列表/楼内口径检查共现结构。
+- **右侧原文抽屉**：点击图表或事件定位原始发言，支持日期、情绪、预期、行为、关联与原文/ID 过滤，`Esc` 返回。
+
+## 进阶子命令
+
+- 离线重渲染历史报告（支持 `--combine` 多标的汇总）：`python -m sentiscope.reporting.rebuild --source <目录> --out <新目录>`
+- 样本持续性讨论裁决（`single` / `independent` / `debate`）：`python -m sentiscope.discussion <运行目录> --mode debate`
+- 独立跟踪 `asof` 事件后续观察收益（`T+1/5/10/20`）：`python -m sentiscope.analysis.outcomes --study <study目录> --market <行情json> --ledger <账本jsonl> --observed-at <时间>`
+- 脱敏历史审计 fixture 重放：`python -m sentiscope.analysis.study_replay --symbol <代码> --audit <audit.csv> --bars <bars.jsonl> --out <目录> --offline`
+- 打包 Windows 免环境压缩包：`python -m sentiscope.package_windows`
+
+## 项目结构
+
+| 路径 | 说明 |
+| --- | --- |
+| `sentiscope/cli.py` | CLI 入口与主流程编排 |
+| `sentiscope/desktop.py` / `workbench.py` | Windows 桌面工作台、DPAPI 配置与 Edge 悬浮按钮 |
+| `sentiscope/collection/` | 雪球会话、列表、楼内回复与断点写入 |
+| `sentiscope/providers/` | OpenAI 兼容模型服务、Tushare 行情与标的名称解析 |
+| `sentiscope/analysis/` | 三维标注、交易窗口、事件检测、双盲研究、作者对照与后续收益 |
+| `sentiscope/discussion.py` | 样本持续性多角色讨论与裁决 |
+| `sentiscope/reporting/` | CSV 导出、单文件 HTML 报告渲染与离线重渲染 |
+| `sentiscope/research/` | 可选的 BGE/ONNX 主题聚类与历史校验 |
+| `tests/` / `examples/` | 离线单元测试与模拟输入 |
+
+## 测试与声明
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+如需运行本机 Edge 交互回归，先设置 `$env:SENTISCOPE_BROWSER_TEST = "1"` 再执行 `tests.test_browser`。
+
+- **隐私与仓库约束**：切勿将 API 密钥、浏览器会话、原始讨论或 `runs/` 目录提交至 Git。
+- **研究边界**：自述行为不代表真实成交，观察收益未计成本与滑点，所有输出仅供研究复核，不构成投资建议。

@@ -2,9 +2,9 @@
 import csv
 import json
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
-from sentiscope.messages import CN, atomic_path, cn_datetime, cn_day, read, safe_error
+from sentiscope.messages import atomic_path, cn_datetime, cn_day, read, safe_error
 from sentiscope.collection.xueqiu import safe_csv
 from sentiscope.providers.market import series
 from sentiscope.analysis.timeline import signals, directions, joint

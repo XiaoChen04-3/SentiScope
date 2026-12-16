@@ -1,6 +1,6 @@
 """RQ1/RQ2. All input must already be unique by message and target."""
 from collections import Counter,defaultdict
-from datetime import datetime,timedelta
+from datetime import timedelta
 from sentiscope.messages import cn_datetime
 
 HORIZONS=('short','long','unspecified')

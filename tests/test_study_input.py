@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sentiscope.analysis.sentiment import (LABEL_FIELDS, annotate, connect, label_hash,
+from sentiscope.analysis.sentiment import (annotate, connect, label_hash,
     payload, rules_for, uid)
 from sentiscope.analysis.study_replay import load_fixture, replay_fixture
 from sentiscope.messages import digest, read, write

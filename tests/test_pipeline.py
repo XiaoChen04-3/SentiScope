@@ -1,8 +1,11 @@
+import os
 import unittest,tempfile,json
+from pathlib import Path
 from unittest.mock import Mock,patch
-from sentiscope.analysis.sentiment import *
+from sentiscope.analysis.sentiment import annotate,batches,connect,parse,payload,post,uid
 from sentiscope.collection.crawler import expand
-from sentiscope.reporting.report import summary,stats,render
+from sentiscope.reporting.report import summary,stats
+from sentiscope.providers import opencode as flash
 
 class Workflow(unittest.TestCase):
     def setUp(self):

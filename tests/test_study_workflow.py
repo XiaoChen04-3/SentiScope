@@ -7,8 +7,6 @@ from unittest.mock import Mock, patch
 
 from sentiscope.analysis.workflow import analyze_target
 from sentiscope.cli import main as cli_main
-from sentiscope.messages import read
-from sentiscope.providers import opencode
 from sentiscope.providers.settings import Provider, GO
 
 

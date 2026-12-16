@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sentiscope.reporting.report import TEMPLATE_VERSION, build_report_payload, render, render_html
+from sentiscope.reporting.report import TEMPLATE_VERSION, render
 
 
 def _msg(symbol, mid, dt='2026-12-15T10:00:00+08:00', sent='积极', text=None):

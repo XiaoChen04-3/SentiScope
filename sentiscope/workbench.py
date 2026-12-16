@@ -12,8 +12,7 @@ from sentiscope.analysis.sentiment import post
 from sentiscope.analysis.workflow import analyze_target, fork_run
 from sentiscope.collection import feed
 from sentiscope.collection.session import BASE, wait_for_login, logged_in, sync_playwright
-from sentiscope.collection.xueqiu import stock
-from sentiscope.messages import CN, cn_range, read, write
+from sentiscope.messages import CN, cn_range, read
 from sentiscope.providers.settings import Provider, select
 
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home()))/'SentiScope'

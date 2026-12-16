@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from sentiscope.discussion import execute, validate
 from sentiscope.analysis.snapshot import fingerprint, freeze
-from sentiscope.analysis.sentiment import post, uid, payload, label_hash
+from sentiscope.analysis.sentiment import post, payload, label_hash
 from sentiscope.messages import digest, write
 from sentiscope.reporting.report import render
 from sentiscope.providers.settings import DEFAULT, Provider, select

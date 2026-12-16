@@ -1,6 +1,5 @@
 """Frozen-price joins and first-version deterministic event candidates."""
 import hashlib
-import json
 import math
 from datetime import date, datetime
 from statistics import median, stdev

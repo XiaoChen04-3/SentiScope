@@ -2,7 +2,6 @@
 import argparse
 import csv
 import getpass
-import json
 import math
 import os
 import re

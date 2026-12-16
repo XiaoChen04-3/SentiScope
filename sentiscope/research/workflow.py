@@ -9,7 +9,7 @@ import sentiscope.providers.opencode as flash
 import sentiscope.research.topics as topics
 import sentiscope.providers.market as prices
 from sentiscope.messages import CN,build,read,write,timestamp,digest,TAG,cn_day
-from sentiscope.research.metrics import group,metrics,summary,overall,windows
+from sentiscope.research.metrics import group,summary,overall,windows
 
 def csvfile(out,name,rows):
     rows=list(rows)

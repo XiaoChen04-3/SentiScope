@@ -1,8 +1,7 @@
 """Batched OpenCode inference, with validated per-target cache and resumable errors."""
-import getpass, json, os, time, threading
+import json, time, threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
 import requests
 from sentiscope.messages import read,write,digest,redact
 from sentiscope.providers import structured

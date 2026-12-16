@@ -3,7 +3,6 @@ import csv
 import json
 import re
 from collections import Counter, defaultdict
-from datetime import datetime
 from statistics import mean
 
 from sentiscope.analysis.sentiment import uid, payload, validated_label_pairs

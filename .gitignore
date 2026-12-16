@@ -1,6 +1,7 @@
 /*
 !/.gitignore
 !/.gitattributes
+!/.editorconfig
 !/README.md
 !/LICENSE
 !/pipeline.py
