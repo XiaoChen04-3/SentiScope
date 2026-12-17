@@ -1,6 +1,5 @@
 """python xueqiu.py SH600009 SZ000001 --pages 2 --cookie"""
 import argparse
-import csv
 import getpass
 import json
 import os
@@ -135,14 +134,8 @@ def crawl(session, codes, pages, count, folder, delay):
                     print("整页重复，page 参数可能无效，停止该股票翻页")
                 break
             folder.mkdir(parents=True, exist_ok=True)
-            with (folder / f"{code}.jsonl").open("a", encoding="utf-8") as jf, \
-                 (folder / f"{code}.csv").open("a", encoding="utf-8-sig", newline="") as cf:
-                out = csv.writer(cf)
-                if cf.tell() == 0:
-                    out.writerow(rows[0].keys())
-                for row in rows:
-                    jf.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    out.writerow(map(safe_csv, row.values()))
+            from sentiscope.storage import save_collection_rows
+            save_collection_rows(folder, code, rows, kind="post", source="xueqiu")
 
 
 def parse_cookie(raw):
@@ -179,7 +172,7 @@ def browser_crawl(args, folder):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="按股票代码采集雪球讨论，输出 CSV 和 JSONL")
+    parser = argparse.ArgumentParser(description="按股票代码采集雪球讨论，写入 SQLite 数据库")
     parser.add_argument("symbols", nargs="+", type=symbol)
     parser.add_argument("--pages", type=int, default=1, help="每只股票最多请求页数")
     parser.add_argument("--count", type=int, default=10, help="每页请求条数")

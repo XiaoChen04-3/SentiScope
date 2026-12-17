@@ -1,5 +1,4 @@
 """Opt-in Edge checks for portable reports. Uses synthetic data only."""
-import csv
 import json
 import os
 import tempfile
@@ -11,6 +10,7 @@ from sentiscope.reporting.discussion import render as discussion
 from sentiscope.research.viewer import render as research
 from sentiscope.messages import write
 from sentiscope.analysis.sentiment import uid
+from sentiscope.storage import db_file, save_research_table
 
 
 @unittest.skipUnless(os.getenv('SENTISCOPE_BROWSER_TEST') == '1', 'requires local Edge')
@@ -71,10 +71,7 @@ class Browser(unittest.TestCase):
             ref = root/'research'
             ref.mkdir()
             def table(name, records):
-                with (ref/(name+'.csv')).open('w', encoding='utf-8-sig', newline='') as f:
-                    writer = csv.DictWriter(f, fieldnames=records[0].keys())
-                    writer.writeheader()
-                    writer.writerows(records)
+                save_research_table(db_file(ref), name, records)
             base = dict(target='BK9999', horizon='stance', total=1, n=1, known=1, S=1,
                         unknown=0, pending=0, copies=0, off_target=0, uncertain=0)
             table('overview', [base])

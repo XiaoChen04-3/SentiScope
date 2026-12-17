@@ -10,7 +10,8 @@ from sentiscope.messages import cn_datetime
 PRICE_FIELDS=('pct_chg','gap_pct','intraday_pct','open','high','low','close',
               'pre_close','vol','amount','turnover_rate','volume_ratio',
               'market_pct','industry_pct','excess_market_pp','excess_industry_pp',
-              'previous_pct_chg')
+              'previous_pct_chg','amplitude_pct','close_position','am_pct_chg','pm_pct_chg',
+              'ret_5d_pct','ret_20d_pct','streak_days','ma5_dist_pct','ma20_dist_pct','pos_20d')
 RULE_ORDER=('optimism_up','pessimism_down','optimism_down','pessimism_up',
             'expectation_action_gap','attention_jump','pre_recovery')
 QUESTIONS={
@@ -86,6 +87,23 @@ def join_market(windows, market, *, config=None):
               for row in market.get('calendar',[])
               if row.get('cal_date') or row.get('trade_date')}
     dates=sorted(target)
+    intraday_map={}
+    for item in market.get('intraday',[]) or ():
+        if not isinstance(item,dict):
+            continue
+        if item.get('target')!=symbol or (ts_code and item.get('ts_code')!=ts_code):
+            continue
+        if cutoff is not None:
+            try:
+                avail=cn_datetime(item['fetched_at']) if item.get('fetched_at') else None
+            except (TypeError,ValueError):
+                avail=None
+            if avail is None or avail>cutoff:
+                continue
+        half=item.get('session_half')
+        day_iso=item.get('date')
+        if day_iso and half in ('am','pm'):
+            intraday_map[day_iso,half]=_finite(item.get('pct_chg'))
     results=[]
     for source in windows:
         row=dict(source)
@@ -130,6 +148,56 @@ def join_market(windows, market, *, config=None):
             row['gap_pct']=100*(opening/previous-1)
         if opening is not None and close is not None and opening>0:
             row['intraday_pct']=100*(close/opening-1)
+        high,low=row['high'],row['low']
+        if high is not None and low is not None and previous is not None and previous>0 and high>=low:
+            row['amplitude_pct']=100*(high-low)/previous
+        if high is not None and low is not None and close is not None and high>=low:
+            row['close_position']=0.5 if high==low else max(0.0,min(1.0,(close-low)/(high-low)))
+        row['am_pct_chg']=intraday_map.get((source['trade_date'],'am'))
+        row['pm_pct_chg']=intraday_map.get((source['trade_date'],'pm'))
+        hist_dates=[d for d in dates if d<=source['trade_date']]
+        hist_bars=[target[d] for d in hist_dates]
+        if len(hist_bars)>=5:
+            closes5=[_finite(b.get('close')) for b in hist_bars[-5:]]
+            if all(v is not None for v in closes5):
+                ma5=sum(closes5)/5
+                if ma5>0 and close is not None:
+                    row['ma5_dist_pct']=100*(close/ma5-1)
+            base5=_finite(hist_bars[-5].get('pre_close'))
+            if base5 is None and len(hist_bars)>=6:
+                base5=_finite(hist_bars[-6].get('close'))
+            if base5 is not None and base5>0 and close is not None:
+                row['ret_5d_pct']=100*(close/base5-1)
+        if len(hist_bars)>=20:
+            closes20=[_finite(b.get('close')) for b in hist_bars[-20:]]
+            highs20=[_finite(b.get('high')) for b in hist_bars[-20:]]
+            lows20=[_finite(b.get('low')) for b in hist_bars[-20:]]
+            if all(v is not None for v in closes20):
+                ma20=sum(closes20)/20
+                if ma20>0 and close is not None:
+                    row['ma20_dist_pct']=100*(close/ma20-1)
+            if all(v is not None for v in highs20) and all(v is not None for v in lows20):
+                hi20,lo20=max(highs20),min(lows20)
+                if hi20>lo20 and close is not None:
+                    row['pos_20d']=max(0.0,min(1.0,(close-lo20)/(hi20-lo20)))
+            base20=_finite(hist_bars[-20].get('pre_close'))
+            if base20 is None and len(hist_bars)>=21:
+                base20=_finite(hist_bars[-21].get('close'))
+            if base20 is not None and base20>0 and close is not None:
+                row['ret_20d_pct']=100*(close/base20-1)
+        streak=0
+        sign_dir=None
+        for b in reversed(hist_bars):
+            p=_finite(b.get('pct_chg'))
+            if p is None or p==0:
+                break
+            d_sign=1 if p>0 else -1
+            if sign_dir is None:
+                sign_dir=d_sign
+            elif d_sign!=sign_dir:
+                break
+            streak+=d_sign
+        row['streak_days']=streak if hist_bars else None
         date_row=date_row or {}
         prior_date=date_row.get('pretrade_date')
         if prior_date:

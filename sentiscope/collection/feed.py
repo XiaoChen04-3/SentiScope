@@ -1,10 +1,12 @@
 """雪球个股页讨论流。只读取 status.json，不调用文章评论接口。"""
 import argparse
 import hmac
+import math
 import os
 import re
 import secrets
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from sentiscope.collection.xueqiu import CST, normalize, stock
@@ -12,6 +14,120 @@ from sentiscope.collection.session import Client, Error, sync_playwright, open_s
 from sentiscope.collection.output import append_rows, save_report
 
 ENDPOINT = "/query/v1/symbol/search/status.json"
+KLINE_ENDPOINT = "https://stock.xueqiu.com/v5/stock/chart/kline.json"
+
+
+def _kline_mapping(code):
+    code = str(code).upper()
+    if code == 'BK0088':
+        return 'SZ399997', '399997.SZ', 'index_daily', '中证白酒指数（板块代理）'
+    if re.fullmatch(r'(SH|SZ|BJ)\d{6}', code):
+        return code, code[2:] + '.' + code[:2], 'daily', '个股'
+    return None, None, None, None
+
+
+def _finite_num(value):
+    if value in (None, ''):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def parse_xueqiu_kline(code, payload):
+    """Parse Xueqiu daily kline JSON into normalized SentiScope market bar rows."""
+    xq_sym, ts_code, api, kind = _kline_mapping(code)
+    if not xq_sym:
+        return []
+    data = payload.get('data') if isinstance(payload, dict) else None
+    cols = data.get('column') if isinstance(data, dict) else None
+    items = data.get('item') if isinstance(data, dict) else None
+    if not isinstance(cols, list) or not isinstance(items, list):
+        return []
+    now = datetime.now(CST).isoformat()
+    rows = []
+    prev_close = None
+    for values in items:
+        if not isinstance(values, list) or len(values) != len(cols):
+            continue
+        rec = dict(zip(cols, values))
+        ts_ms = rec.get('timestamp')
+        o = _finite_num(rec.get('open'))
+        h = _finite_num(rec.get('high'))
+        l = _finite_num(rec.get('low'))
+        c = _finite_num(rec.get('close'))
+        pct = _finite_num(rec.get('percent'))
+        chg = _finite_num(rec.get('chg'))
+        if ts_ms is None or None in (o, h, l, c):
+            continue
+        day_iso = datetime.fromtimestamp(float(ts_ms) / 1000.0, CST).date().isoformat()
+        pre = (c - chg) if chg is not None else prev_close
+        if pre is None and pct is not None and (1.0 + pct / 100.0) > 0:
+            pre = c / (1.0 + pct / 100.0)
+        if pre is None:
+            pre = o
+        if pct is None and pre and pre > 0:
+            pct = round(100.0 * (c / pre - 1.0), 6)
+        prev_close = c
+        if pct is None:
+            continue
+        rows.append(dict(
+            target=code,
+            market=kind,
+            api=api,
+            date=day_iso,
+            fetched_at=now,
+            version='xueqiu-kline-v1',
+            ts_code=ts_code,
+            trade_date=day_iso.replace('-', ''),
+            open=o,
+            high=h,
+            low=l,
+            close=c,
+            pre_close=round(pre, 6),
+            pct_chg=pct,
+            vol=_finite_num(rec.get('volume')),
+            amount=_finite_num(rec.get('amount')),
+            turnover_rate=_finite_num(rec.get('turnoverrate')),
+        ))
+    rows.sort(key=lambda r: r['date'])
+    return rows
+
+
+def collect_xueqiu_kline(tab, code, *, days=260, store_db=None, market_cache_dir=None):
+    """Best-effort crawl of daily OHLC + volume + turnover via logged-in Xueqiu session."""
+    xq_sym, _, _, _ = _kline_mapping(code)
+    if not xq_sym:
+        return []
+    try:
+        resp = tab.context.request.get(
+            KLINE_ENDPOINT,
+            params=dict(
+                symbol=xq_sym,
+                begin=int(time.time() * 1000),
+                period='day',
+                type='before',
+                count=-int(days),
+                indicator='kline',
+            ),
+            headers={'Referer': f'https://xueqiu.com/S/{code}'},
+            timeout=15000,
+        )
+        if not resp or resp.status != 200:
+            return []
+        payload = resp.json()
+        rows = parse_xueqiu_kline(code, payload)
+        if rows:
+            from sentiscope.storage import save_market_bars_cache
+            if store_db is not None:
+                save_market_bars_cache(store_db, 'xueqiu', rows)
+            if market_cache_dir is not None:
+                save_market_bars_cache(Path(market_cache_dir) / 'market_cache.db', 'xueqiu', rows)
+        return rows
+    except Exception:
+        return []
 
 
 def profile(user):
@@ -99,11 +215,12 @@ def collect(tab, code, args, folder):
                 raise ValueError(f"第 {n} 页全部重复，停止采集")
             if limit and report["exported"] + len(rows) > limit:
                 rows = rows[:limit - report["exported"]]
-            append_rows(folder,code,rows)
+            page_info = dict(page=n, received=len(dates), new=len(seen)-old,
+                             kept=len(rows), oldest=min(dates).isoformat(),
+                             newest=max(dates).isoformat(), maxPage=data.get("maxPage"))
+            append_rows(folder, code, rows, page_info=page_info)
             report["exported"] += len(rows)
-            report["pages"].append(dict(page=n, received=len(dates), new=len(seen)-old,
-                                        kept=len(rows),oldest=min(dates).isoformat(),
-                                        newest=max(dates).isoformat(),maxPage=data.get("maxPage")))
+            report["pages"].append(page_info)
             save()
             print(f"{code} 第 {n} 页，返回 {len(dates)} 条，保留 {len(rows)} 条，累计 {report['exported']} 条",flush=True)
             if limit and report["exported"] >= limit:

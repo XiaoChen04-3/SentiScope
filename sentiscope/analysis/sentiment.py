@@ -20,12 +20,8 @@ VERSION = digest(PROMPT + flash.MODEL + flash.CACHE_SCOPE)
 
 
 def connect(path):
-    db = sqlite3.connect(path)
-    db.executescript("""
-    CREATE TABLE IF NOT EXISTS messages(run TEXT, uid TEXT, raw TEXT, PRIMARY KEY(run,uid));
-    CREATE TABLE IF NOT EXISTS labels(uid TEXT, hash TEXT, result TEXT, PRIMARY KEY(uid,hash));
-    """)
-    return db
+    from sentiscope.storage import open_db
+    return open_db(path)
 
 
 def post(x):
@@ -92,6 +88,16 @@ def parse(s, items):
 
 
 LABEL_FIELDS = ('sentiment', 'evidence', 'action', 'action_time', 'action_quote', 'price', 'price_quote')
+_NOISE_REPLIES = {'顶', '沙发', '板凳', 'mark', '666', '1', '+1', '赞', '支持', '路过', '打卡', '围观', '哈哈', '哈哈哈', '呵呵'}
+
+
+def _is_noise_reply(body):
+    cleaned = re.sub(r'\[[^\]]{1,12}\]', '', str(body or '')).strip()
+    if len(cleaned) < 2:
+        return True
+    if not re.search(r'[\u4e00-\u9fffA-Za-z0-9]', cleaned):
+        return True
+    return cleaned.lower() in _NOISE_REPLIES
 
 
 def validate_label(label, item):
@@ -268,6 +274,12 @@ def annotate(rows, db, out, infer=True, provider=None, key=None, label_source=No
             continue
         if not item[-1]:
             result[k]['reason'] = '无本人正文'
+        elif r.get('message_type') != 'post' and _is_noise_reply(item[-1]):
+            entry = result[k]
+            entry.update(sentiment='无关', evidence='', action='无', action_time='无',
+                         action_quote='', price='无', price_quote='', reason='短回复过滤')
+            entry['labeled_at'] = datetime.now(CN).isoformat(timespec='seconds')
+            entry['label_hash'] = label_hash(entry)
         elif size([item]) > 16000:
             result[k]['reason'] = '超限'
         else:

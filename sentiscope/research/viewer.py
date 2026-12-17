@@ -1,13 +1,14 @@
-"""Create a self-contained research viewer from audited tables."""
-import csv,json,sys,hashlib
+"""Create a self-contained research viewer from audited SQLite tables."""
+import json,sys,hashlib
 from pathlib import Path
 from sentiscope.messages import read
+from sentiscope.storage import db_file, load_research_table
 
 def render(base):
+    db_path = db_file(base)
     def table(name):
-        with (base/(name+'.csv')).open(encoding='utf-8-sig',newline='') as f:
-            return list(csv.DictReader(f))
-    data=dict(market=table('daily_market') if (base/'daily_market.csv').exists() else [],
+        return load_research_table(db_path, name)
+    data=dict(market=table('daily_market'),
               focus='focus' in json.loads((base/'manifest.json').read_text('utf8')),
               summary=table('overview'),daily=table('by_day'),clusters=table('examples'),
               labels=[{k:r.get(k) for k in 'mid target name at stance screened short long unspecified cluster emotion intent topic quote text review_flags state truncated model_clipped'.split()}

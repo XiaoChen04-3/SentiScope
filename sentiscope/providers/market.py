@@ -11,6 +11,21 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 import requests
 from sentiscope.messages import CN, cn_datetime, cn_day, read, write
+from sentiscope.providers.market_sources import (
+    MarketSourceUnavailable,
+    fetch_akshare_daily,
+    fetch_baostock_calendar,
+    fetch_baostock_daily,
+    fetch_baostock_intraday_60m,
+)
+from sentiscope.storage import (
+    load_market_bars_cache,
+    load_market_calendar_cache,
+    load_market_intraday_cache,
+    save_market_bars_cache,
+    save_market_calendar_cache,
+    save_market_intraday_cache,
+)
 
 FIELDS='ts_code,trade_date,open,high,low,close,pre_close,pct_chg'
 URL='https://api.tushare.pro'
@@ -424,14 +439,59 @@ def _config_value(config,key,default):
     return config.get(key,default) if isinstance(config,dict) else getattr(config,key,default)
 
 
+def _market_db(cache):
+    return Path(cache) / 'market_cache.db'
+
+
+def _merge_by_date(primary, secondary):
+    combined = {r['date']: r for r in primary}
+    for r in secondary:
+        prior = combined.get(r['date'])
+        if prior is None or str(r.get('fetched_at') or '') > str(prior.get('fetched_at') or ''):
+            combined[r['date']] = r
+    return sorted(combined.values(), key=lambda row: row['date'])
+
+
+def _fetch_free_calendar(exchange, start, end):
+    try:
+        rows = fetch_baostock_calendar(exchange, start, end)
+        if rows:
+            return rows, 'baostock'
+    except (MarketSourceUnavailable, OSError, ValueError, RuntimeError):
+        pass
+    return [], None
+
+
+def _fetch_free_daily(code, ts_code, start, end):
+    for name, fn in (('baostock', fetch_baostock_daily), ('akshare', fetch_akshare_daily)):
+        try:
+            rows = fn(code, ts_code, start, end)
+            if rows:
+                return rows, name
+        except (MarketSourceUnavailable, OSError, ValueError, RuntimeError):
+            continue
+    return [], None
+
+
+def _fetch_free_intraday(code, ts_code, start, end):
+    try:
+        rows = fetch_baostock_intraday_60m(code, ts_code, start, end)
+        if rows:
+            return rows, 'baostock'
+    except (MarketSourceUnavailable, OSError, ValueError, RuntimeError):
+        pass
+    return [], None
+
+
 def load_market(symbol,start,end,*,cache,token,offline,cutoff=None,config=None):
     """Load one target, its calendar, and a synchronized market benchmark.
 
     Existing flat ``market_daily`` files are read by content. New snapshots are
-    isolated in ``study-cache`` so the legacy HTML renderer cannot select them.
+    isolated in ``study-cache`` and ``market_cache.db`` so the legacy HTML renderer cannot select them.
     """
     symbol=str(symbol).upper()
     cache=Path(cache)
+    db_path=_market_db(cache)
     if not isinstance(start,date) or not isinstance(end,date) or end<start:
         raise ValueError('行情日期范围无效')
     end_limit=end
@@ -444,24 +504,24 @@ def load_market(symbol,start,end,*,cache,token,offline,cutoff=None,config=None):
         end_limit=min(end_limit,cutoff_at.date())
     end_limit=min(end_limit,datetime.now(CN).date())
     if end_limit<start:
-        return dict(symbol=symbol,bars=[],history=[],calendar=[],benchmarks={},sources={},
+        return dict(symbol=symbol,bars=[],history=[],intraday=[],calendar=[],benchmarks={},sources={},
                     status='not_ready',source_status='not_available',coverage={},
                     issues=['cutoff_before_start'])
     try:
         api,ts_code,kind=series(symbol)
     except ValueError:
-        return dict(symbol=symbol,bars=[],history=[],calendar=[],benchmarks={},sources={},
+        return dict(symbol=symbol,bars=[],history=[],intraday=[],calendar=[],benchmarks={},sources={},
                     status='unsupported',source_status='unsupported',coverage={},
                     issues=['unsupported_target'])
     market_code=str(_config_value(config,'market_code','000300.SH')).upper()
     if market_code==symbol:
-        return dict(symbol=symbol,bars=[],history=[],calendar=[],benchmarks={},sources={},
+        return dict(symbol=symbol,bars=[],history=[],intraday=[],calendar=[],benchmarks={},sources={},
                     status='invalid',source_status='invalid',coverage={},
                     issues=['self_benchmark_not_allowed'])
     try:
         benchmark_api,benchmark_ts,benchmark_kind=series(market_code)
     except ValueError:
-        return dict(symbol=symbol,bars=[],history=[],calendar=[],benchmarks={},sources={},
+        return dict(symbol=symbol,bars=[],history=[],intraday=[],calendar=[],benchmarks={},sources={},
                     status='invalid',source_status='invalid',coverage={},
                     issues=['invalid_market_code'])
     warmup_days=int(_config_value(config,'warmup_calendar_days',240))
@@ -471,34 +531,61 @@ def load_market(symbol,start,end,*,cache,token,offline,cutoff=None,config=None):
     errors=[]
     sources={}
     calendar,calendar_conflicts=_read_calendar_cache(cache,exchange,request_start,end_limit,cutoff_at)
+    sqlite_cal=load_market_calendar_cache(db_path,exchange,start=request_start,end=end_limit,cutoff=cutoff_at)
+    if sqlite_cal:
+        cal_map={r['cal_date']:r for r in calendar}
+        for r in sqlite_cal:
+            prior=cal_map.get(r['cal_date'])
+            if prior is None or str(r.get('fetched_at') or '')>str(prior.get('fetched_at') or ''):
+                cal_map[r['cal_date']]=r
+        calendar=sorted(cal_map.values(),key=lambda row:row['cal_date'])
     if calendar_conflicts:
         issues.append('calendar_conflict')
     calendar_by_day={r['cal_date']:r for r in calendar}
     covered_requested=all((start+timedelta(days=i)).strftime('%Y%m%d') in calendar_by_day
                           for i in range((end_limit-start).days+1))
     blocked=None
-    if not covered_requested and not offline and token and cutoff_at is None:
-        try:
-            fresh=_calendar_range(exchange,request_start,end_limit,token)
-            if fresh:
-                _cache_write(cache,f'trade_cal_{exchange}_{request_start}_{end_limit}',fresh)
-            calendar_by_day.update({r['cal_date']:r for r in fresh})
+    if not covered_requested and not offline and cutoff_at is None:
+        fetched_cal=[]
+        cal_provider=None
+        if token:
+            try:
+                fetched_cal=_calendar_range(exchange,request_start,end_limit,token)
+                cal_provider='tushare'
+                if fetched_cal:
+                    _cache_write(cache,f'trade_cal_{exchange}_{request_start}_{end_limit}',fetched_cal)
+                sources['calendar']='service' if fetched_cal else 'empty_service'
+            except MarketRequestError as exc:
+                blocked=exc.kind
+                errors.append(exc.kind)
+        if not fetched_cal and (not token or blocked in ('network_error','service_error')):
+            free_cal,free_name=_fetch_free_calendar(exchange,request_start,end_limit)
+            if free_cal:
+                fetched_cal=free_cal
+                cal_provider=free_name
+                blocked=None
+                sources['calendar']=f'service:{free_name}'
+            elif not token:
+                blocked='permission_denied'
+                errors.append('missing_token')
+        if fetched_cal and cal_provider:
+            save_market_calendar_cache(db_path,cal_provider,fetched_cal)
+            calendar_by_day.update({r['cal_date']:r for r in fetched_cal})
             calendar=sorted(calendar_by_day.values(),key=lambda row:row['cal_date'])
             covered_requested=all((start+timedelta(days=i)).strftime('%Y%m%d') in calendar_by_day
                                   for i in range((end_limit-start).days+1))
-            sources['calendar']='service' if fresh else 'empty_service'
-        except MarketRequestError as exc:
-            blocked=exc.kind
-            errors.append(exc.kind)
     elif calendar:
         sources['calendar']='cache'
-    elif not offline and not token and cutoff_at is None:
-        blocked='permission_denied'
-        errors.append('missing_token')
     open_dates={r['cal_date'] for r in calendar if int(r['is_open'])==1}
 
     target_all,target_sources,target_conflicts=_read_market_cache(
         cache,symbol,ts_code,api,request_start,end_limit,cutoff_at)
+    sqlite_target=load_market_bars_cache(db_path,symbol,ts_code,api=api,start=request_start,
+                                         end=end_limit,cutoff=cutoff_at)
+    if sqlite_target:
+        target_all=_merge_by_date(target_all,sqlite_target)
+        if 'sqlite_cache' not in target_sources:
+            target_sources=[*target_sources,'sqlite_cache']
     if target_conflicts:
         issues.append('target_version_conflict')
     sources['target']=','.join(target_sources) if target_sources else 'missing'
@@ -506,45 +593,90 @@ def load_market(symbol,start,end,*,cache,token,offline,cutoff=None,config=None):
                            start.strftime('%Y%m%d')<=day<=end_limit.strftime('%Y%m%d'))
     target_days={r['date'].replace('-','') for r in target_all}
     target_complete=bool(required_target) and set(required_target)<=target_days
-    if (not target_complete and not offline and token and blocked is None and cutoff_at is None):
-        try:
-            fresh=_daily_range(symbol,request_start,end_limit,token)
-            if fresh:
-                _cache_write(cache,f'{api}_{ts_code}_{request_start}_{end_limit}',fresh)
-            combined={r['date']:r for r in target_all}
-            combined.update({r['date']:r for r in fresh})
-            target_all=sorted(combined.values(),key=lambda row:row['date'])
+    if not target_complete and not offline and cutoff_at is None:
+        fresh=[]
+        used_provider=None
+        if token and blocked is None:
+            try:
+                fresh=_daily_range(symbol,request_start,end_limit,token)
+                used_provider='tushare'
+                if fresh:
+                    _cache_write(cache,f'{api}_{ts_code}_{request_start}_{end_limit}',fresh)
+                sources['target']='service' if fresh else 'empty_service'
+            except (MarketRequestError,ValueError) as exc:
+                kind=getattr(exc,'kind','invalid')
+                blocked=kind if kind in ('permission_denied','rate_limited') else blocked
+                errors.append(kind)
+        if not fresh and (not token or blocked in ('network_error','service_error')):
+            free_rows,free_name=_fetch_free_daily(symbol,ts_code,request_start,end_limit)
+            if free_rows:
+                # Keep a single coherent primary series when replacing missing/failed Tushare data.
+                fresh=free_rows
+                used_provider=free_name
+                blocked=None
+                sources['target']=f'service:{free_name}'
+        if fresh and used_provider:
+            save_market_bars_cache(db_path,used_provider,fresh)
+            target_all=(fresh if (used_provider!='tushare' and not target_all)
+                        else _merge_by_date(target_all,fresh))
             target_days={r['date'].replace('-','') for r in target_all}
             target_complete=bool(required_target) and set(required_target)<=target_days
-            sources['target']='service' if fresh else 'empty_service'
-        except (MarketRequestError,ValueError) as exc:
-            kind=getattr(exc,'kind','invalid')
-            blocked=kind if kind in ('permission_denied','rate_limited') else blocked
-            errors.append(kind)
     target_bars=[r for r in target_all if start.isoformat()<=r['date']<=end_limit.isoformat()]
     history=[r for r in target_all if request_start.isoformat()<=r['date']<start.isoformat()]
 
+    intraday_rows=[]
+    if bool(_config_value(config,'include_intraday',True)):
+        intraday_rows=load_market_intraday_cache(db_path,symbol,ts_code,start=start,end=end_limit,cutoff=cutoff_at)
+        intraday_days={r['date'].replace('-','') for r in intraday_rows}
+        intraday_complete=bool(required_target) and set(required_target)<=intraday_days
+        if not intraday_complete and not offline and cutoff_at is None:
+            fresh_intra,intra_name=_fetch_free_intraday(symbol,ts_code,start,end_limit)
+            if fresh_intra:
+                save_market_intraday_cache(db_path,intra_name,fresh_intra)
+                intraday_rows=load_market_intraday_cache(db_path,symbol,ts_code,start=start,end=end_limit,cutoff=cutoff_at)
+                sources['intraday']=f'service:{intra_name}'
+        elif intraday_rows:
+            sources['intraday']='sqlite_cache'
+
     benchmark_all,benchmark_sources,benchmark_conflicts=_read_market_cache(
         cache,market_code,benchmark_ts,benchmark_api,request_start,end_limit,cutoff_at)
+    sqlite_bench=load_market_bars_cache(db_path,market_code,benchmark_ts,api=benchmark_api,
+                                        start=request_start,end=end_limit,cutoff=cutoff_at)
+    if sqlite_bench:
+        benchmark_all=_merge_by_date(benchmark_all,sqlite_bench)
+        if 'sqlite_cache' not in benchmark_sources:
+            benchmark_sources=[*benchmark_sources,'sqlite_cache']
     if benchmark_conflicts:
         issues.append('benchmark_version_conflict')
     benchmark_days={r['date'].replace('-','') for r in benchmark_all}
     benchmark_complete=bool(required_target) and set(required_target)<=benchmark_days
-    if (not benchmark_complete and not offline and token and blocked is None and cutoff_at is None):
-        try:
-            fresh=_daily_range(market_code,request_start,end_limit,token)
-            if fresh:
-                _cache_write(cache,f'{benchmark_api}_{benchmark_ts}_{request_start}_{end_limit}',fresh)
-            combined={r['date']:r for r in benchmark_all}
-            combined.update({r['date']:r for r in fresh})
-            benchmark_all=sorted(combined.values(),key=lambda row:row['date'])
+    if not benchmark_complete and not offline and cutoff_at is None:
+        fresh=[]
+        used_provider=None
+        if token and blocked is None:
+            try:
+                fresh=_daily_range(market_code,request_start,end_limit,token)
+                used_provider='tushare'
+                if fresh:
+                    _cache_write(cache,f'{benchmark_api}_{benchmark_ts}_{request_start}_{end_limit}',fresh)
+                benchmark_sources=['service'] if fresh else ['empty_service']
+            except (MarketRequestError,ValueError) as exc:
+                kind=getattr(exc,'kind','invalid')
+                blocked=kind if kind in ('permission_denied','rate_limited') else blocked
+                errors.append(kind)
+        if not fresh and (not token or blocked in ('network_error','service_error')):
+            free_rows,free_name=_fetch_free_daily(market_code,benchmark_ts,request_start,end_limit)
+            if free_rows:
+                fresh=free_rows
+                used_provider=free_name
+                blocked=None
+                benchmark_sources=[f'service:{free_name}']
+        if fresh and used_provider:
+            save_market_bars_cache(db_path,used_provider,fresh)
+            benchmark_all=(fresh if (used_provider!='tushare' and not benchmark_all)
+                           else _merge_by_date(benchmark_all,fresh))
             benchmark_days={r['date'].replace('-','') for r in benchmark_all}
             benchmark_complete=bool(required_target) and set(required_target)<=benchmark_days
-            benchmark_sources=['service'] if fresh else ['empty_service']
-        except (MarketRequestError,ValueError) as exc:
-            kind=getattr(exc,'kind','invalid')
-            blocked=kind if kind in ('permission_denied','rate_limited') else blocked
-            errors.append(kind)
     sources['benchmark']=','.join(benchmark_sources) if benchmark_sources else 'missing'
     benchmark_bars=[r for r in benchmark_all if start.isoformat()<=r['date']<=end_limit.isoformat()]
 
@@ -673,14 +805,15 @@ def load_market(symbol,start,end,*,cache,token,offline,cutoff=None,config=None):
                    for token in str(value).split(',')}
     if blocked:
         source_status=blocked
-    elif 'service' in source_tokens:
+    elif any(token.startswith('service') for token in source_tokens):
         source_status='service_available'
-    elif source_tokens & {'cache','legacy_cache','study_cache'}:
+    elif source_tokens & {'cache','legacy_cache','study_cache','sqlite_cache'}:
         source_status='cache_only'
     else:
         source_status='not_available'
     return dict(symbol=symbol,ts_code=ts_code,market=kind,calendar=calendar,
                 calendar_exchange=exchange,bars=target_bars,history=history,
+                intraday=intraday_rows,
                 benchmarks=benchmarks,optional=optional,
                 sources=sources,status=status,source_status=source_status,
                 coverage=market_coverage,issues=sorted(set(issues)),
@@ -728,8 +861,13 @@ def download(codes,start,end,folder,refresh=False):
 
 def join_daily(out,folder,cutoff):
     cutoff=cn_datetime(cutoff)
-    with (out/'by_day.csv').open(encoding='utf-8-sig',newline='') as f:
-        days=[r for r in csv.DictReader(f) if r['horizon']=='stance']
+    from sentiscope.storage import db_file, load_research_table
+    db_path = db_file(out)
+    if db_path.exists():
+        days = [r for r in load_research_table(db_path, 'by_day') if r.get('horizon') == 'stance']
+    else:
+        with (out/'by_day.csv').open(encoding='utf-8-sig',newline='') as f:
+            days=[r for r in csv.DictReader(f) if r['horizon']=='stance']
     index={}
     for code in {r['target'] for r in days}:
         for file in sorted(folder.glob(code+'_*.jsonl')):

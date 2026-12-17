@@ -110,7 +110,7 @@
     eventId: null,
     detailMode: 'cycle',
     drawerStack: [],
-    filters: { scope: 'post', keyword: '', sentiment: '', action: '', price: '', relation: '', day: '' },
+    filters: { scope: 'all', keyword: '', sentiment: '', action: '', price: '', relation: '', day: '' },
   };
 
   const targets = Array.isArray(rawPayload.targets) && rawPayload.targets.length
@@ -162,6 +162,14 @@
     return Number(x).toFixed(2);
   }
 
+  function fmtVol(v) {
+    if (v == null || !Number.isFinite(Number(v))) return '—';
+    const n = Number(v);
+    if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+    if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
+    return String(Math.round(n));
+  }
+
   function tone(x) {
     if (x == null || !Number.isFinite(Number(x))) return '';
     const n = Number(x);
@@ -185,10 +193,38 @@
     };
   }
 
+  function winSentiment(row) {
+    if (!row) return null;
+    return row.S_all != null ? row.S_all : row.S;
+  }
+
+  function winScored(row) {
+    if (!row) return 0;
+    return (row.S_all != null ? (row.all_scored ?? row.scored) : row.scored) ?? 0;
+  }
+
+  function winTotal(row) {
+    if (!row) return 0;
+    return (row.all_total != null ? row.all_total : row.total) ?? 0;
+  }
+
+  function metricVal(row, metricKey) {
+    if (!row) return null;
+    if (metricKey === 'S' || metricKey === 'S_all') return winSentiment(row);
+    return row[metricKey];
+  }
+
+  function metricCount(row, metricKey) {
+    if (!row) return 0;
+    if (metricKey === 'S' || metricKey === 'S_all') return winScored(row);
+    const meta = METRIC_META[metricKey];
+    return Number((meta && row[meta.nKey]) ?? 0);
+  }
+
   function isLowSample(row, metricKey, th) {
     if (!row) return false;
-    const meta = METRIC_META[metricKey];
-    const n = Number(row[meta.nKey] ?? 0);
+    const meta = METRIC_META[metricKey] || METRIC_META.S;
+    const n = metricCount(row, metricKey);
     const min = th[meta.minKey] ?? meta.fallbackMin;
     return n > 0 && n < min;
   }
@@ -260,6 +296,13 @@
       ? (windowMap.get(defaultEvt.window_id) || defaultEvt.window || null)
       : (completeCycles.at(-1) || cycles.at(-1) || null);
 
+    const dailyJudgments = (Array.isArray(study.daily_judgments) ? study.daily_judgments.slice() : [])
+      .sort((a, b) => (b.trade_date || '').localeCompare(a.trade_date || ''));
+    const dailyMap = new Map();
+    for (const dj of dailyJudgments) {
+      if (dj.trade_date) dailyMap.set(dj.trade_date, dj);
+    }
+
     return {
       windowMap,
       eventMap,
@@ -271,6 +314,8 @@
       allEvents: rawEvents,
       browsableEvents,
       blockedEvents,
+      dailyJudgments,
+      dailyMap,
       defaultEvt,
       defaultWin,
       thresholds: thresholds(data),
@@ -289,11 +334,11 @@
     const hasSessionBreaks = idx.windows.some(
       w => ['pre', 'half', 'lunch'].includes(w.kind) && ((w.total || 0) > 0 || w.is_complete !== false)
     );
-    state.grain = (idx.completeCycles.length <= 1 && hasSessionBreaks)
+    state.grain = hasSessionBreaks
       ? 'sessions'
       : (idx.cycles.length ? 'cycle' : 'days');
     if (resetFilters) {
-      state.filters = { scope: 'post', keyword: '', sentiment: '', action: '', price: '', relation: '', day: '' };
+      state.filters = { scope: 'all', keyword: '', sentiment: '', action: '', price: '', relation: '', day: '' };
       state.drawerStack = [];
       state.evidenceDay = '';
       state.activePairIdx = 0;
@@ -566,7 +611,7 @@
       const intra = facts.M006?.value ?? win?.intraday_pct;
       return `前期跌幅 ${fmtPct(event.previous_pct_chg)}，盘前净预期 ${fmt(eFact.value ?? event.pre_E)}（${eFact.denominator ?? event.pre_E_n ?? 0} 条），开盘缺口 ${fmtPct(gap)}，日内 ${fmtPct(intra)}。`;
     }
-    return `本窗口主帖 ${win?.total ?? 0} 条，净情绪 ${fmt(win?.S)}（${win?.scored ?? 0} 条）。`;
+    return `本窗口发言 ${winTotal(win)} 条，净情绪 ${fmt(winSentiment(win))}（${winScored(win)} 条）。`;
   }
 
   function renderFocusPanel(panel) {
@@ -606,7 +651,8 @@
 
     if (activeEvent) {
       add(panel, 'h3', ruleTitle(activeEvent));
-      const subText = `${shortTime(activeWindow?.start)} – ${shortTime(activeWindow?.end)} · ${activeWindow?.total ?? 0} 条主帖`;
+      const subText = `${shortTime(activeWindow?.start)} – ${shortTime(activeWindow?.end)} · ${winTotal(activeWindow)} 条发言` +
+        ((activeWindow?.reply_total || 0) > 0 ? `（主帖 ${activeWindow.total ?? 0} / 评论 ${activeWindow.reply_total}）` : '');
       add(panel, 'div', subText, 'sub');
 
       const summaryP = add(panel, 'p', '');
@@ -631,19 +677,35 @@
       const cta = button(panel, '查看事件详情　→', () => openEventDrawer(activeEvent.event_id, cta), 'primary');
     } else if (activeWindow) {
       add(panel, 'h3', '交易周期快照');
-      add(panel, 'div', `${shortTime(activeWindow.start)} – ${shortTime(activeWindow.end)} · ${activeWindow.total ?? 0} 条主帖`, 'sub');
+      add(panel, 'div', `${shortTime(activeWindow.start)} – ${shortTime(activeWindow.end)} · ${winTotal(activeWindow)} 条发言${(activeWindow.reply_total || 0) > 0 ? `（主帖 ${activeWindow.total ?? 0} / 评论 ${activeWindow.reply_total}）` : ''}`, 'sub');
       const priceText = activeWindow.close != null
         ? `收盘 ${fmtPrice(activeWindow.close)}（${fmtPct(activeWindow.pct_chg)}）`
         : '暂无可用日线价格';
-      add(panel, 'p', `本周期净情绪 ${fmt(activeWindow.S)}（${activeWindow.scored ?? 0} 条计分），${priceText}。`);
-      const qBox = add(panel, 'div', '', 'question');
-      add(qBox, 'b', '核查提示');
-      add(qBox, 'span', current.study?.empty_reason || '未触发研究事件，可查看分时段样本或原文明细。');
+      add(panel, 'p', `本周期净情绪 ${fmt(winSentiment(activeWindow))}（${winScored(activeWindow)} 条计分），${priceText}。`);
+      const dj = activeWindow.trade_date ? idx.dailyMap.get(activeWindow.trade_date) : null;
+      if (dj?.final) {
+        const qBox = add(panel, 'div', '', 'question');
+        add(qBox, 'b', `每日多 Agent 研判 · ${dj.final.regime || '综合判断'}`);
+        add(qBox, 'span', dj.final.summary || '');
+        const djBtn = button(panel, '查看多 Agent 研判详情　→', () => openDailyJudgmentDrawer(dj.trade_date, djBtn), 'link');
+        djBtn.style.marginBottom = '8px';
+      } else {
+        const qBox = add(panel, 'div', '', 'question');
+        add(qBox, 'b', '核查提示');
+        add(qBox, 'span', current.study?.empty_reason || '未触发研究事件，可查看分时段样本或原文明细。');
+      }
       const cta = button(panel, '查看窗口详情　→', () => openWindowDrawer(activeWindow.window_id, cta), 'primary');
     } else {
       add(panel, 'h3', '暂无研究窗口');
       add(panel, 'p', current.study?.empty_reason || current.limits?.empty_post_reason || '当前输入缺少完整研究窗口。');
       const cta = button(panel, '查看研究口径　→', () => openMethodDrawer(cta), 'primary');
+    }
+    if (activeEvent) {
+      const dj = activeEvent.trade_date ? idx.dailyMap.get(activeEvent.trade_date) : null;
+      if (dj?.final) {
+        const djBtn = button(panel, `查看 ${shortDay(dj.trade_date)} 多 Agent 研判（${dj.final.regime}） →`, () => openDailyJudgmentDrawer(dj.trade_date, djBtn), 'link');
+        djBtn.style.marginTop = '8px';
+      }
     }
   }
 
@@ -687,7 +749,9 @@
 
     const seg = add(ctrl, 'div', '', 'seg');
     seg.id = 'seg';
-    for (const [k, label] of [['S', 'S 情绪'], ['E', 'E 预期'], ['B', 'B 交易']]) {
+    if (!METRIC_META[state.metric]) state.metric = 'S';
+    const metricButtons = [['S', 'S 情绪'], ['E', 'E 预期'], ['B', 'B 交易']];
+    for (const [k, label] of metricButtons) {
       button(seg, label, () => {
         state.metric = k;
         renderOverview();
@@ -696,9 +760,10 @@
 
     const legend = add(panel, 'div', '', 'legend');
     legend.id = 'legend';
-    const mMeta = METRIC_META[state.metric];
-    const hasPrice = (state.grain === 'cycle' && idx.cycles.some(w => w.close != null)) ||
-      (state.grain === 'days' && (current.post_days || current.days || []).some(d => d.close != null));
+    const mMeta = METRIC_META[state.metric] || METRIC_META.S;
+    const daySeries = (current.days?.length ? current.days : current.post_days) || [];
+    const hasPrice = ((state.grain === 'cycle' || state.grain === 'sessions') && idx.cycles.some(w => w.close != null)) ||
+      (state.grain === 'days' && daySeries.some(d => d.close != null));
     if (hasPrice) {
       const unit = current.study?.manifest?.is_proxy ? '点' : '元';
       const s1 = add(legend, 'span', '');
@@ -715,6 +780,12 @@
     add(sNeg, 'i', '').style.background = '#29ae99';
     sNeg.append(document.createTextNode('负向' + mMeta.short));
     if (state.grain === 'sessions') {
+      const sCycle = add(legend, 'span', '');
+      const cycI = add(sCycle, 'i', '');
+      cycI.style.height = '0';
+      cycI.style.width = '16px';
+      cycI.style.borderTop = '2px dashed #5b46c9';
+      sCycle.append(document.createTextNode('整日周期基准'));
       const sBrk = add(legend, 'span', '');
       const brkI = add(sBrk, 'i', '');
       brkI.style.background = '#eef2fa';
@@ -734,10 +805,10 @@
         const lastPriced = [...idx.cycles].reverse().find(c => c.close != null);
         const unit = current.study?.manifest?.is_proxy ? '点' : '元';
         let txt = lastPriced
-          ? `按开盘与休市连续分段（不含日内分钟行情）；最近日线 ${shortDay(lastPriced.trade_date)} 收盘 ${fmtPrice(lastPriced.close)} ${unit}（${fmtPct(lastPriced.pct_chg)}）。`
+          ? `休市→上午→午休→下午连续切分，虚线为当日整周期 ${mMeta.short}，蓝线为每日收盘；最近日线 ${shortDay(lastPriced.trade_date)} 收盘 ${fmtPrice(lastPriced.close)} ${unit}（${fmtPct(lastPriced.pct_chg)}）。`
           : '按开盘与休市连续分段（盘前休市、上午开盘、午休、下午开盘交替）。';
         if (segItem) {
-          txt = `已选 ${shortTime(segItem.start)}–${String(segItem.end || '').slice(11, 16)}：主帖 ${segItem.total ?? 0} 条，${mMeta.label} ${fmt(segItem[mMeta.key])}（${segItem[mMeta.nKey] ?? 0} 条）。` + txt;
+          txt = `已选 ${shortTime(segItem.start)}–${String(segItem.end || '').slice(11, 16)}：发言 ${winTotal(segItem)} 条，${mMeta.label} ${fmt(metricVal(segItem, mMeta.key))}（${metricCount(segItem, mMeta.key)} 条）。` + txt;
         }
         hint.textContent = txt;
       } else if (!idx.completeCycles.length && state.grain === 'days') {
@@ -757,7 +828,15 @@
           state.eventId = pick ? pick.event_id : null;
           renderOverview();
         },
-        onSelectSegment: segItem => {
+        onSelectSegment: (segItem, parentCycle) => {
+          if (parentCycle?.window_id) {
+            state.windowId = parentCycle.window_id;
+            const evts = idx.eventsByWindow.get(parentCycle.window_id) || [];
+            const pick = evts.find(e => e.eligibility !== 'blocked') || evts[0] || null;
+            state.eventId = pick ? pick.event_id : null;
+            const focusEl = get('focus');
+            if (focusEl) renderFocusPanel(focusEl);
+          }
           updateHint(segItem);
         },
         onOpenWindow: wid => openWindowDrawer(wid),
@@ -797,7 +876,7 @@
     const tbl = add(wrap, 'table', '');
     const thead = add(tbl, 'thead', '');
     const hrow = add(thead, 'tr', '');
-    for (const h of ['交易日', '事件', '主帖', '净情绪 S', '净预期 E', '净交易 B', '涨跌幅', '状态', '操作']) {
+    for (const h of ['交易日', '事件', '发言', '净情绪 S', '净预期 E', '净交易 B', '涨跌幅', '状态', '操作']) {
       add(hrow, 'th', h);
     }
     const tbody = add(tbl, 'tbody', '');
@@ -815,14 +894,13 @@
 
       add(tr, 'td', shortDay(evt.trade_date));
       add(add(tr, 'td', ''), 'b', ruleTitle(evt));
-      add(tr, 'td', String(win.total ?? '—'));
+      add(tr, 'td', win ? String(winTotal(win)) : '—');
 
       for (const mk of ['S', 'E', 'B']) {
-        const meta = METRIC_META[mk];
         const td = add(tr, 'td', '');
-        const val = win[meta.key];
+        const val = metricVal(win, mk);
         add(td, 'span', fmt(val), tone(val));
-        const cnt = win[meta.nKey] ?? 0;
+        const cnt = metricCount(win, mk);
         add(td, 'small', `(${cnt})` + (isLowSample(win, mk, th) ? ' 样本少' : ''));
       }
 
@@ -841,6 +919,83 @@
     }
   }
 
+  const DAILY_STAGE_LABELS = {
+    arbitrated: '三阶段裁决',
+    review_confirmed: '盲审确认',
+    confirmed_single: '单Agent通过',
+    draft_only_review_pending: '待复审(保留初稿)',
+    draft_only_arbiter_pending: '待终审(保留初稿)',
+    offline_cache_miss: '离线未命中',
+    request_budget_exhausted: '预算已用完',
+    credential_unavailable: '缺少模型凭据',
+    model_error: '模型不可用',
+    validation_failed: '校验未通过',
+  };
+
+  const TRIGGER_LABELS = {
+    independent_mode: '独立复核模式',
+    rule_event_triggered: '触发规则事件',
+    price_sentiment_divergence: '价情背离',
+    reply_divergence: '评论区反水',
+    intraday_reversal: '上下半日情绪反转',
+    concentration_or_author_flip: '热帖/大号集中度风险',
+    low_confidence_or_quality_gap: '低置信度或样本缺口',
+  };
+
+  function renderDailyJudgmentsTable(panel) {
+    panel.replaceChildren();
+    const head = add(panel, 'div', '', 'row');
+    const titleWrap = add(head, 'div', '', 'flex');
+    add(titleWrap, 'h2', '逐日多 Agent 情绪与走势研判');
+    add(titleWrap, 'span', `${idx.dailyJudgments.length} 个交易日`, 'tag');
+
+    const wrap = add(panel, 'div', '', 'table');
+    const tbl = add(wrap, 'table', '');
+    const hrow = add(add(tbl, 'thead', ''), 'tr', '');
+    for (const h of ['交易日', '收盘 / 涨跌', '成交量 / 量比', '净情绪 S', '判定形态', '多 Agent 链路', '操作']) {
+      add(hrow, 'th', h);
+    }
+    const tbody = add(tbl, 'tbody', '');
+    const cycleByDate = new Map(idx.cycles.map(c => [c.trade_date, c]));
+    for (const dj of idx.dailyJudgments) {
+      const cyc = cycleByDate.get(dj.trade_date) || {};
+      const isSelected = state.windowId && cyc.window_id === state.windowId;
+      const tr = add(tbody, 'tr', '', isSelected ? 'current' : '');
+      tr.dataset.i = dj.trade_date;
+      tr.tabIndex = 0;
+      const focusDay = () => {
+        if (cyc.window_id) {
+          state.windowId = cyc.window_id;
+          state.segmentId = null;
+          const evts = idx.eventsByWindow.get(cyc.window_id) || [];
+          const pick = evts.find(e => e.eligibility !== 'blocked') || evts[0] || null;
+          state.eventId = pick ? pick.event_id : null;
+          renderOverview();
+        }
+      };
+      tr.onclick = focusDay;
+      tr.onkeydown = e => { if (e.key === 'Enter') focusDay(); };
+
+      add(tr, 'td', shortDay(dj.trade_date));
+      const pTd = add(tr, 'td', '');
+      add(pTd, 'span', cyc.close != null ? fmtPrice(cyc.close) + ' ' : '— ');
+      add(pTd, 'b', fmtPct(cyc.pct_chg), tone(cyc.pct_chg));
+      const vTd = add(tr, 'td', '');
+      add(vTd, 'span', fmtVol(cyc.vol));
+      if (cyc.volume_ratio != null) add(vTd, 'small', `(${Number(cyc.volume_ratio).toFixed(2)}x)`);
+      const sVal = winSentiment(cyc);
+      add(add(tr, 'td', ''), 'span', fmt(sVal), tone(sVal));
+      add(add(tr, 'td', ''), 'b', dj.final?.regime || dj.draft?.regime || '—');
+      add(add(tr, 'td', ''), 'span', DAILY_STAGE_LABELS[dj.status] || dj.status || '—',
+        dj.status === 'arbitrated' ? 'badge tag' : 'badge');
+      const actTd = add(tr, 'td', '');
+      const detBtn = button(actTd, '研判详情 ›', e => {
+        e.stopPropagation();
+        openDailyJudgmentDrawer(dj.trade_date, detBtn);
+      }, 'link');
+    }
+  }
+
   function renderOverview() {
     const view = get('view');
     view.replaceChildren();
@@ -849,6 +1004,11 @@
     chartPanel.id = 'chartPanel';
     const focusPanel = add(grid, 'div', '', 'panel focus');
     focusPanel.id = 'focus';
+    if (idx.dailyJudgments.length) {
+      const dailyPanel = add(view, 'div', '', 'panel section');
+      dailyPanel.id = 'dailyList';
+      renderDailyJudgmentsTable(dailyPanel);
+    }
     const listPanel = add(view, 'div', '', 'panel section');
     listPanel.id = 'list';
 
@@ -883,15 +1043,16 @@
     }
 
     const modeCopy = {
-      cycle: '前一交易日 15:00 至当日 15:00（北京时间），含周末。点击任一行可查看窗口复核、子窗口和本窗主帖。',
-      day: '按北京时间零点分日统计列表主帖，首尾可能不完整；非交易日或无日线日期收盘留空。',
+      cycle: '前一交易日 15:00 至当日 15:00（北京时间），含周末。点击任一行可查看窗口复核、子窗口和发言明细。',
+      day: '按北京时间零点分日统计全部发言（主帖与评论），首尾可能不完整；非交易日或无日线日期收盘留空。',
       segment: '盘前、盘中小时与午休、半日及连续多日窗口；子窗与日线不重复加总，分段禁止填日线价格。',
     };
     add(panel, 'p', modeCopy[state.detailMode] || '', 'copy');
 
     let rows = [];
     if (state.detailMode === 'day') {
-      rows = (current.post_days || current.days || []).slice().reverse();
+      const daySource = (current.days?.length ? current.days : current.post_days) || [];
+      rows = daySource.slice().reverse();
     } else if (state.detailMode === 'segment') {
       const segCtrl = add(panel, 'div', '', 'controls-bar');
       const subTypeSel = add(segCtrl, 'select', '');
@@ -955,7 +1116,7 @@
     const wrap = add(panel, 'div', '', 'table');
     const tbl = add(wrap, 'table', '');
     const hrow = add(add(tbl, 'thead', ''), 'tr', '');
-    for (const h of ['时间', '主帖', '净情绪 S', '净预期 E', '净交易 B', '收盘', '涨跌幅', '覆盖状态']) {
+    for (const h of ['时间', '发言', '净情绪 S', '净预期 E', '净交易 B', '收盘', '涨跌幅', '成交量 / 量比', '覆盖状态']) {
       add(hrow, 'th', h);
     }
     const tbody = add(tbl, 'tbody', '');
@@ -975,23 +1136,30 @@
       } else if (r.day) {
         tr.dataset.i = r.day;
         tr.tabIndex = 0;
-        tr.onclick = () => openMessagesDrawer({ day: r.day, scope: 'post' }, tr);
+        tr.onclick = () => openMessagesDrawer({ day: r.day, scope: 'all' }, tr);
         tr.onkeydown = e => {
-          if (e.key === 'Enter') openMessagesDrawer({ day: r.day, scope: 'post' }, tr);
+          if (e.key === 'Enter') openMessagesDrawer({ day: r.day, scope: 'all' }, tr);
         };
       }
       const timeLbl = r.day || (r.kind === 'cycle' ? r.trade_date : segmentLabel(r));
       add(tr, 'td', timeLbl);
-      add(tr, 'td', String(r.total ?? 0));
+      add(tr, 'td', String(winTotal(r)));
       for (const mk of ['S', 'E', 'B']) {
-        const meta = METRIC_META[mk];
         const td = add(tr, 'td', '');
-        add(td, 'span', fmt(r[meta.key]), tone(r[meta.key]));
-        add(td, 'small', `(${r[meta.nKey] ?? 0})` + (isLowSample(r, mk, th) ? ' 样本少' : ''));
+        const val = metricVal(r, mk);
+        add(td, 'span', fmt(val), tone(val));
+        add(td, 'small', `(${metricCount(r, mk)})` + (isLowSample(r, mk, th) ? ' 样本少' : ''));
       }
       const isPriceWin = r.kind === 'cycle' || Boolean(r.day);
       add(tr, 'td', isPriceWin ? fmtPrice(r.close) : '—');
       add(add(tr, 'td', ''), 'b', isPriceWin ? fmtPct(r.pct_chg) : '—', isPriceWin ? tone(r.pct_chg) : '');
+      const volTd = add(tr, 'td', '');
+      if (isPriceWin && r.vol != null) {
+        add(volTd, 'span', fmtVol(r.vol));
+        if (r.volume_ratio != null) add(volTd, 'small', `(${Number(r.volume_ratio).toFixed(2)}x)`);
+      } else {
+        add(volTd, 'span', '—');
+      }
       const statusText = r.day
         ? (r.close != null ? '有日线' : '无日线')
         : (r.coverage_status === 'partial' || r.is_complete === false ? '覆盖不完整' : '完整');
@@ -1264,17 +1432,16 @@
     const scopeSel = add(rCtrl, 'select', '');
     scopeSel.id = 'evidenceScope';
     scopeSel.setAttribute('aria-label', '核查发言范围');
-    scopeSel.add(new Option('列表主帖', 'post'));
     scopeSel.add(new Option('全部发言', 'all'));
+    scopeSel.add(new Option('列表主帖', 'post'));
     if (current.replies > 0) scopeSel.add(new Option('楼内回复', 'reply'));
-    if (!current.posts && current.replies > 0 && state.filters.scope === 'post') state.filters.scope = 'all';
-    scopeSel.value = state.filters.scope;
+    scopeSel.value = state.filters.scope || 'all';
 
     const periodSel = add(rCtrl, 'select', '');
     periodSel.id = 'evidencePeriod';
     periodSel.setAttribute('aria-label', '核查日期');
     periodSel.add(new Option('全期汇总', ''));
-    for (const d of (current.post_days || current.days || [])) {
+    for (const d of ((current.days?.length ? current.days : current.post_days) || [])) {
       periodSel.add(new Option(d.day, d.day));
     }
     periodSel.value = state.evidenceDay || '';
@@ -1432,24 +1599,35 @@
     if (win.positive != null) countsParts.push(`积极 ${win.positive} / 消极 ${win.negative ?? 0} / 中性 ${win.neutral ?? 0}`);
     if (win.price_up != null) countsParts.push(`看涨 ${win.price_up} / 看跌 ${win.price_down ?? 0} / 持平 ${win.price_flat ?? 0}`);
     if (win.buy != null) countsParts.push(`买入 ${win.buy} / 加仓 ${win.add ?? 0} / 卖出 ${win.sell ?? 0} / 减仓 ${win.reduce ?? 0}`);
-    add(body, 'p', `${win.total ?? 0} 条主帖${countsParts.length ? '：' + countsParts.join('；') : ''}。` +
+    const scopeDetail = (win.reply_total || 0) > 0 ? `（主帖 ${win.total ?? 0} / 评论 ${win.reply_total}）` : '';
+    add(body, 'p', `${winTotal(win)} 条发言${scopeDetail}${countsParts.length ? '：' + countsParts.join('；') : ''}。` +
       (win.B_n ? '' : '没有可计入 B 的自述买卖，零分母不能推断为观望。'));
 
     // 3. Three metrics table
     const th = idx.thresholds;
+    const sTop = winSentiment(win);
     appendSimpleTable(body, ['净情绪 S', '净预期 E', '净交易 B'], [[
-      { text: `${fmt(win.S)} (${win.scored ?? 0})` + (isLowSample(win, 'S', th) ? ' 样本少' : ''), cls: tone(win.S) },
+      { text: `${fmt(sTop)} (${winScored(win)})` + (isLowSample(win, 'S', th) ? ' 样本少' : ''), cls: tone(sTop) },
       { text: `${fmt(win.E)} (${win.E_n ?? 0})` + (isLowSample(win, 'E', th) ? ' 样本少' : ''), cls: tone(win.E) },
       { text: `${fmt(win.B)} (${win.B_n ?? 0})` + (isLowSample(win, 'B', th) ? ' 样本少' : ''), cls: tone(win.B) },
     ]]);
 
-    // 4. Market & benchmark
+    // 4. Market & benchmark + trend context
     if (win.kind === 'cycle') {
       const mParts = [];
       if (win.close != null) mParts.push(`收盘 ${fmtPrice(win.close)}`);
       if (win.pct_chg != null) mParts.push(`日涨跌 ${fmtPct(win.pct_chg)}`);
+      if (win.vol != null) mParts.push(`成交量 ${fmtVol(win.vol)}`);
+      if (win.amount != null) mParts.push(`成交额 ${fmtVol(win.amount)}`);
+      if (win.volume_ratio != null) mParts.push(`量比 ${Number(win.volume_ratio).toFixed(2)}x`);
+      if (win.turnover_rate != null) mParts.push(`换手 ${Number(win.turnover_rate).toFixed(2)}%`);
+      if (win.am_pct_chg != null) mParts.push(`上午 ${fmtPct(win.am_pct_chg)}`);
+      if (win.pm_pct_chg != null) mParts.push(`下午 ${fmtPct(win.pm_pct_chg)}`);
       if (win.gap_pct != null) mParts.push(`开盘缺口 ${fmtPct(win.gap_pct)}`);
       if (win.intraday_pct != null) mParts.push(`日内 ${fmtPct(win.intraday_pct)}`);
+      if (win.ret_5d_pct != null) mParts.push(`5日 ${fmtPct(win.ret_5d_pct)}`);
+      if (win.ret_20d_pct != null) mParts.push(`20日 ${fmtPct(win.ret_20d_pct)}`);
+      if (win.streak_days) mParts.push(`连${win.streak_days > 0 ? '涨' : '跌'} ${Math.abs(win.streak_days)} 天`);
       if (win.market_pct != null) mParts.push(`市场基准 ${fmtPct(win.market_pct)}`);
       if (win.excess_market_pp != null) mParts.push(`相对市场 ${fmt(win.excess_market_pp, 2)} pp`);
       if (win.industry_pct != null) mParts.push(`行业基准 ${fmtPct(win.industry_pct)}`);
@@ -1457,23 +1635,44 @@
       add(body, 'p', mParts.length ? mParts.join(' · ') + '。' : `当日行情状态：${MARKET_NAMES[win.market_event_status] || win.market_event_status || '暂无行情'}。`);
     }
 
+    // 4b. Reply & propagation structure metrics
+    if ((win.reply_total || 0) > 0 || win.S_all != null) {
+      add(body, 'h4', '评论区传播结构');
+      appendSimpleTable(
+        body,
+        ['主帖 S_post', '纯评论 S_reply', '主评反水', '楼中楼占比', '热帖 HHI', '老帖复活', '赞加权 S'],
+        [[
+          { text: `${fmt(win.S)} (${win.scored ?? 0})`, cls: tone(win.S) },
+          { text: `${fmt(win.S_reply)} (${win.reply_scored ?? 0})`, cls: tone(win.S_reply) },
+          { text: fmt(win.reply_divergence), cls: tone(win.reply_divergence) },
+          win.nested_ratio == null ? '—' : `${(Number(win.nested_ratio) * 100).toFixed(0)}%`,
+          win.thread_hhi == null ? '—' : Number(win.thread_hhi).toFixed(2),
+          win.reactivated_threads == null ? '—' : String(win.reactivated_threads),
+          { text: fmt(win.S_like_weighted), cls: tone(win.S_like_weighted) },
+        ]]
+      );
+    }
+
     // 5. Sub-windows table
     const subWindows = idx.windows
-      .filter(w => w.trade_date === win.trade_date && ['pre', 'session', 'lunch', 'hour'].includes(w.kind))
+      .filter(w => w.trade_date === win.trade_date && ['pre', 'half', 'lunch', 'session', 'hour'].includes(w.kind))
       .sort((a, b) => (a.start || '').localeCompare(b.start || '') || (b.end || '').localeCompare(a.end || ''));
     if (subWindows.length) {
       add(body, 'h4', '分时段核查');
       add(body, 'small', '盘中为小时段与午休之和，括号内为计分条数。');
       appendSimpleTable(
         body,
-        ['时段', '主帖', 'S', 'E', 'B'],
-        subWindows.map(sw => [
-          segmentLabel(sw),
-          sw.total ?? 0,
-          { text: `${fmt(sw.S)} (${sw.scored ?? 0})`, cls: tone(sw.S) },
-          { text: `${fmt(sw.E)} (${sw.E_n ?? 0})`, cls: tone(sw.E) },
-          { text: `${fmt(sw.B)} (${sw.B_n ?? 0})`, cls: tone(sw.B) },
-        ])
+        ['时段', '发言', 'S', 'E', 'B'],
+        subWindows.map(sw => {
+          const swS = winSentiment(sw);
+          return [
+            segmentLabel(sw),
+            winTotal(sw),
+            { text: `${fmt(swS)} (${winScored(sw)})`, cls: tone(swS) },
+            { text: `${fmt(sw.E)} (${sw.E_n ?? 0})`, cls: tone(sw.E) },
+            { text: `${fmt(sw.B)} (${sw.B_n ?? 0})`, cls: tone(sw.B) },
+          ];
+        })
       );
     }
 
@@ -1622,6 +1821,82 @@
     }, trigger);
   }
 
+  function openDailyJudgmentDrawer(tradeDate, trigger = null) {
+    const dj = idx.dailyMap.get(tradeDate);
+    if (!dj) return;
+    const cyc = idx.cycles.find(c => c.trade_date === tradeDate) || null;
+    openDrawerWith('每日多 Agent 研判 · ' + shortDay(tradeDate), body => {
+      add(body, 'span', DAILY_STAGE_LABELS[dj.status] || dj.status || '—',
+        dj.status === 'arbitrated' ? 'badge tag' : 'badge');
+      const f = dj.final || dj.draft;
+      if (f) {
+        add(body, 'h3', f.regime || '日度综合判断');
+        add(body, 'p', f.summary || '');
+        if (f.intraday_rhythm) add(body, 'p', '四段节奏演变：' + f.intraday_rhythm);
+        if (f.propagation_insight) add(body, 'p', '评论区传播结构：' + f.propagation_insight);
+        if (f.trend_context) add(body, 'p', '日线与趋势关联：' + f.trend_context);
+        if (f.reconciliation_note) add(body, 'p', '终审合成说明：' + f.reconciliation_note, 'sub');
+        if (f.caveats) add(body, 'p', '局限与注意：' + f.caveats, 'sub');
+      } else {
+        add(body, 'p', '当日多 Agent 研判未完成（' + (DAILY_STAGE_LABELS[dj.status] || dj.status) + '）。', 'sub');
+      }
+
+      if (dj.gate) {
+        add(body, 'p', `门控 Agent 判断（${dj.gate.needs_review ? '需复审' : '免复审'}）：${(dj.gate.reasons || []).map(r => TRIGGER_LABELS[r] || r).join('、') || '结构清晰'}`, 'sub');
+        if (dj.gate.review_focus) add(body, 'p', '门控核查重点：' + dj.gate.review_focus, 'sub');
+      } else if (dj.trigger_reasons?.length) {
+        add(body, 'p', '触发独立复审依据：' + dj.trigger_reasons.map(r => TRIGGER_LABELS[r] || r).join('、'), 'sub');
+      }
+
+      if (dj.draft && dj.final && dj.draft.summary !== dj.final.summary) {
+        const detDraft = add(body, 'details', '');
+        add(detDraft, 'summary', 'Agent 1 · 研究员初稿（' + (dj.draft.regime || '') + '）');
+        add(detDraft, 'p', dj.draft.summary || '');
+        if (dj.draft.intraday_rhythm) add(detDraft, 'p', '四段节奏：' + dj.draft.intraday_rhythm);
+        if (dj.draft.propagation_insight) add(detDraft, 'p', '传播结构：' + dj.draft.propagation_insight);
+      }
+
+      if (dj.review) {
+        const detRev = add(body, 'details', '');
+        add(detRev, 'summary', 'Agent 2 · 独立盲审反证（' + (dj.review.concern || '') + ' · 判定：' + (dj.review.blind_regime || '') + '）');
+        add(detRev, 'p', dj.review.counter_thesis || '');
+        if (dj.review.verification_note) add(detRev, 'p', '核验说明：' + dj.review.verification_note, 'sub');
+      }
+
+      if (dj.tool_trace?.length) {
+        const detTool = add(body, 'details', '');
+        add(detTool, 'summary', `按需查阅言论记录（${dj.tool_trace.length} 次工具调用）`);
+        for (const t of dj.tool_trace) {
+          add(detTool, 'p', `[${t.stage}] ${t.tool}(${JSON.stringify(t.args || {})}) → 命中 ${(t.returned_evidence_ids || []).join(', ') || '无'}`, 'sub');
+        }
+      }
+
+      if (dj.evidence?.length) {
+        add(body, 'h4', '调取并引用的脱敏言论 / 楼中楼');
+        for (const ev of dj.evidence) {
+          const box = add(body, 'div', '', 'quote');
+          if (ev.uid) {
+            button(box, `${ev.evidence_id} · ${ev.segment || ''} · ${ev.message_type === 'post' ? '主帖' : '评论'}`, () => openMessagesDrawer({
+              intent: 'single_quote',
+              uids: [ev.uid],
+              scope: 'all',
+            }));
+          } else {
+            const dis = button(box, `${ev.evidence_id}（无原文）`, () => {});
+            dis.disabled = true;
+          }
+          add(box, 'span', ` [${ev.sentiment || '—'}] `);
+          previewText(box, ev.text, 2);
+        }
+      }
+
+      if (cyc) {
+        const wBtn = button(body, '查看当日窗口与分时段数据 →', () => openWindowDrawer(cyc.window_id, wBtn), '');
+        wBtn.style.marginTop = '12px';
+      }
+    }, trigger);
+  }
+
   function openWindowDrawer(windowId, trigger = null) {
     const win = idx.windowMap.get(windowId);
     if (!win) return;
@@ -1646,10 +1921,10 @@
       searchIn.value = opts.keyword || '';
 
       const scopeSel = body.querySelector('#scopeFilter');
-      for (const [v, l] of [['post', '列表主帖'], ['all', '全部发言'], ['reply', '楼内回复']]) {
+      for (const [v, l] of [['all', '全部发言'], ['post', '列表主帖'], ['reply', '楼内回复']]) {
         scopeSel.add(new Option(l, v));
       }
-      scopeSel.value = opts.scope || (opts.intent === 'single_quote' ? 'all' : 'post');
+      scopeSel.value = opts.scope || 'all';
 
       const daySel = body.querySelector('#day');
       for (const d of (current.days || [])) daySel.add(new Option(d.day, d.day));
@@ -1696,7 +1971,7 @@
         priceSel.value = '';
         relSel.value = '';
         actSel.value = '';
-        scopeSel.value = 'post';
+        scopeSel.value = 'all';
         activeWindowBounds = null;
         activeUids = null;
         limit = 20;

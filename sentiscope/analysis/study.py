@@ -28,6 +28,8 @@ class StudyConfig:
     market_code: str = '000300.SH'
     max_packets: int = 3
     http_budget: int = 6
+    daily_agent_days: int = 5
+    daily_http_budget: int = 25
     input_chars: int = 12000
     rule_version: str = 'study-1'
 
@@ -39,7 +41,8 @@ class StudyConfig:
             raise ValueError('作者覆盖率须在 (0,1]')
         if self.sentiment_cut < 0 or self.move_pct < 0:
             raise ValueError('研究阈值不能为负数')
-        if min(self.max_packets, self.http_budget, self.input_chars) < 0:
+        if min(self.max_packets, self.http_budget, self.daily_agent_days,
+               self.daily_http_budget, self.input_chars) < 0:
             raise ValueError('研究预算不能为负数')
 
     def as_dict(self):
@@ -174,7 +177,7 @@ def _asof_rows(rows,cutoff):
 def _available_market(market,cutoff):
     cutoff=cn_datetime(cutoff)
     result=dict(market)
-    for key in ('calendar','bars','history'):
+    for key in ('calendar','bars','history','intraday'):
         result[key]=[row for row in market.get(key,[]) if row.get('fetched_at')
                      and cn_datetime(row['fetched_at'])<=cutoff]
     result['benchmarks']={}
@@ -243,7 +246,7 @@ def build_study(rows,market,*,out,config=DEFAULT_CONFIG,mode='review',cutoff=Non
     if mode=='asof':
         for window in raw_windows:
             window['decision_at']=cutoff.isoformat(timespec='seconds')
-    aggregate_rows=[aggregate(window,rows,config=config) for window in raw_windows]
+    aggregate_rows=[aggregate(window,rows,config=config,cutoff=cutoff) for window in raw_windows]
     all_windows=join_market(aggregate_rows,market,config=config)
     events=detect_events(all_windows,config=config)
     evidence,local=_evidence(all_windows,events,rows)
@@ -282,7 +285,7 @@ def build_study(rows,market,*,out,config=DEFAULT_CONFIG,mode='review',cutoff=Non
         status=market.get('status'),issues=market.get('issues',[]),
         sources=market.get('sources',{}),coverage=market.get('coverage'),
         calendar=calendar,target_rows=target_rows,benchmarks=benchmark_rows,
-        optional=optional_rows)
+        intraday=list(market.get('intraday',[])),optional=optional_rows)
     hash_payload=dict(rows=rows,market=market_identity,config=config.as_dict(),mode=mode,
         cutoff=cutoff.isoformat() if hasattr(cutoff,'isoformat') else cutoff)
     input_hash=hashlib.sha256(json.dumps(hash_payload,ensure_ascii=False,

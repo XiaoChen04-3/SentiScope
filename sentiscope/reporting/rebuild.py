@@ -14,15 +14,7 @@ from sentiscope.reporting.report import (
     build_report_payload,
     render_html,
 )
-
-PUBLIC_CSVS = (
-    'summary.csv',
-    'daily_signals.csv',
-    'actions.csv',
-    'audit.csv',
-    'joint.csv',
-    'author_sensitivity.csv',
-)
+from sentiscope.storage import db_file, load_report_payload, save_report_bundle
 
 
 class _DataScriptParser(HTMLParser):
@@ -211,9 +203,13 @@ def _reconstruct_study(source: Path, symbol: str, old_study):
     return study, markets
 
 
-def build_rebuilt_payload(source: Path, *, has_csv_files=True):
+def build_rebuilt_payload(source: Path, *, has_csv_files=False):
     source = Path(source)
-    old = extract_report_data(source / 'index.html')
+    html_path = source / 'index.html'
+    if html_path.is_file():
+        old = extract_report_data(html_path)
+    else:
+        old = load_report_payload(db_file(source))
     symbol = old.get('code')
     if not symbol:
         raise ValueError(f'源报告缺少标的：{source}')
@@ -251,7 +247,7 @@ def rebuild_reports(sources, out: Path, *, combine=False):
     for src in sources:
         if not src.is_dir():
             raise FileNotFoundError(f'源目录不存在：{src}')
-        payload = build_rebuilt_payload(src, has_csv_files=True)
+        payload = build_rebuilt_payload(src, has_csv_files=False)
         sym = payload['code']
         if combine and sym in seen_symbols:
             raise ValueError(f'存在重复标的 {sym}，多标的汇总请分别选择单次运行')
@@ -272,14 +268,19 @@ def rebuild_reports(sources, out: Path, *, combine=False):
         for src, sym, payload in prepared:
             stage_sym = staging / sym
             stage_sym.mkdir(parents=True, exist_ok=True)
-            copied_csv = False
-            for csv_name in PUBLIC_CSVS:
-                src_csv = src / csv_name
-                if src_csv.is_file():
-                    shutil.copyfile(src_csv, stage_sym / csv_name)
-                    copied_csv = True
-            payload['has_csv_files'] = copied_csv
-            html = render_html(payload)
+            payload['has_csv_files'] = False
+            stage_db = db_file(stage_sym)
+            save_report_bundle(
+                stage_db,
+                payload=payload,
+                summary_rows=[payload['overall'], *payload.get('days', []),
+                              *([payload['post_summary']] if payload.get('post_summary') else []),
+                              *payload.get('post_days', [])] if payload.get('overall') else (),
+                audit_rows=payload.get('messages') or (),
+                author_rows=payload.get('author_comparisons') or (),
+                study=payload.get('study'),
+            )
+            html = render_html(load_report_payload(stage_db))
             (stage_sym / 'index.html').write_text(html, 'utf8')
 
         for _, sym, _ in prepared:

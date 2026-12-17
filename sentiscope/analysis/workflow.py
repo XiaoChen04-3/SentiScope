@@ -43,6 +43,9 @@ def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
     if not resume:
         write(out/'messages.jsonl', rows)
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    if str(db_path) != ':memory:':
+        from sentiscope.storage import upsert_canonical_messages
+        upsert_canonical_messages(db_path, rows)
     notify(f'正在标注 {name} · {len(rows)} 条发言')
     db = connect(db_path)
     try:
@@ -121,6 +124,18 @@ def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
                 except Exception as exc:
                     study_view['agent_status']='facts_only_model_error'
                     study_view['agent_error']=safe_error(exc,(key,))
+                try:
+                    from sentiscope.analysis.daily_agents import run_daily_judgments
+                    daily_result=run_daily_judgments(result,data,provider=provider,key=key,
+                        offline=offline,agent_mode=study_mode,
+                        db_path=None if str(db_path)==':memory:' else db_path,
+                        notify=notify)
+                    study_view['daily_agent_status']=daily_result['status']
+                    study_view['daily_judgments']=daily_result['days']
+                    study_view['daily_http_calls']=daily_result['http_calls']
+                except Exception as exc:
+                    study_view['daily_agent_status']='facts_only_model_error'
+                    study_view['daily_agent_error']=safe_error(exc,(key,))
             if market_error:
                 study_view['market_warning']=market_error
         except Exception as exc:

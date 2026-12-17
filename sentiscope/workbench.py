@@ -87,28 +87,39 @@ def browse():
             ctx.close()
 
 
-def collect(code,out,threads=False):
-    from sentiscope.collection.crawler import expand
+def collect(code, out, threads='off', store_db=None, limit=None):
+    from sentiscope.collection.crawler import _normalize_threads_mode, expand
     from sentiscope.collection.session import Client
+    from sentiscope.storage import db_file, load_collection_rows, upsert_canonical_messages
+    mode = _normalize_threads_mode(threads)
+    store = Path(store_db) if store_db is not None else (HOME / 'labels.db')
     with sync_playwright() as pw:
         ctx=edge(pw)
         try:
             if not logged_in(ctx):
                 wait_for_login(ctx,600)
             tab=ctx.new_page()
-            args=SimpleNamespace(page=1,pages=sys.maxsize,count=20,limit=1000,login=True)
+            args=SimpleNamespace(page=1,pages=sys.maxsize,count=20,limit=limit,login=True)
             folder=out/'list'
             feed.collect(tab,code,args,folder)
-            rows=[post(x) for x in read(folder/(code+'.jsonl'))]
-            if threads:
-                rows=expand(Client(tab),rows,out,dict(symbol=code,threads={},list_folder='list'))
+            feed.collect_xueqiu_kline(tab, code, store_db=store, market_cache_dir=HOME/'market')
+            list_db = db_file(folder)
+            raw_posts = (load_collection_rows(list_db, symbol=code, kind='post')
+                         if list_db.exists() else list(read(folder/(code+'.jsonl'))))
+            rows=[post(x) for x in raw_posts]
+            if rows:
+                upsert_canonical_messages(store, rows)
+            if mode != 'off':
+                rows=expand(Client(tab),rows,out,dict(symbol=code,threads={},list_folder='list'),
+                            threads_mode=mode,store_db=store)
             return rows
         finally:
             ctx.close()
 
 
-def analyze(code,settings,mode,threads,notify,resume=None):
+def analyze(code,settings,mode,threads,notify,resume=None,refresh=False):
     from sentiscope.providers.market import fetch, load_market
+    from sentiscope.storage import load_canonical_messages
     provider,key,token=settings
     notify('验证模型服务')
     select(provider.models(key),provider.model)
@@ -116,11 +127,23 @@ def analyze(code,settings,mode,threads,notify,resume=None):
                 '单次研究':'single','独立复核':'independent','debate':'independent'}.get(mode,mode)
     out=fork_run(resume) if resume else HOME/'runs'/(code+'_'+datetime.now(CN).strftime('%Y%m%d_%H%M%S_%f'))
     out.mkdir(exist_ok=True,parents=True)
+    db_path = HOME / 'labels.db'
+    include_replies = (
+        str(threads).strip().lower() not in ('off', 'false', 'none', '')
+        if isinstance(threads, str) else bool(threads)
+    )
     if resume:
         rows=list(read(resume/'messages.jsonl'))
     else:
-        notify('正在打开专用 Edge，首次使用请登录雪球')
-        rows=collect(code,out,threads)
+        cached_rows = [] if refresh else load_canonical_messages(db_path, symbol=code)
+        if cached_rows:
+            notify(f'本地数据库已存在 {len(cached_rows)} 条数据，跳过爬虫直接分析')
+            rows = cached_rows
+        else:
+            notify('正在打开专用 Edge，首次使用请登录雪球')
+            rows=collect(code,out,threads)
+    if not include_replies:
+        rows = [r for r in rows if r.get('message_type', 'post') == 'post']
     def market_policy(code, rows, out, market):
         if study_mode!='off':
             notify('读取行情与交易日历')

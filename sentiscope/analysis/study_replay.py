@@ -13,6 +13,7 @@ from sentiscope.analysis.study import DEFAULT_CONFIG, build_study
 from sentiscope.analysis.sentiment import uid
 from sentiscope.messages import cn_datetime, read
 from sentiscope.providers.market import series
+from sentiscope.storage import load_report_table
 
 
 SENTIMENT = {'积极', '消极', '中性', '混合', '无法判断', '无关', '待处理'}
@@ -75,39 +76,46 @@ def load_fixture(symbol, audit, bars, *, expected_ts_code=None):
     """Load only the seven permitted audit columns and explicit local bars."""
     symbol = str(symbol).upper()
     audit, bars = Path(audit), Path(bars)
-    if audit.name.lower() != 'audit.csv' or audit.parent.name.upper() != symbol:
+    is_sqlite = audit.suffix.lower() in ('.db', '.sqlite', '.sqlite3')
+    if (not is_sqlite and audit.name.lower() != 'audit.csv') or audit.parent.name.upper() != symbol:
         raise ValueError('audit.csv 所在目录必须与请求标的一致')
     if not audit.is_file() or not bars.is_file():
         raise ValueError('指定的 audit.csv 或行情文件不存在')
     market = _bars(bars, symbol, expected_ts_code)
     rows, seen = [], set()
-    with audit.open(encoding='utf-8-sig', newline='') as stream:
-        reader = csv.DictReader(stream)
-        if not reader.fieldnames or not set(AUDIT_FIELDS) <= set(reader.fieldnames):
+    if is_sqlite:
+        source_rows = load_report_table(audit, 'audit')
+        if not source_rows or not set(AUDIT_FIELDS) <= set(source_rows[0]):
             raise ValueError('audit.csv 缺少必要字段')
-        for source_row in reader:
-            message_id = source_row.get('message_id')
-            kind = source_row.get('message_type')
-            if not message_id or kind != 'post':
-                raise ValueError('fixture 仅接受有 ID 的雪球主帖')
-            published = source_row.get('published_at')
-            when = cn_datetime(published)
-            sentiment = _enum(source_row.get('sentiment'), SENTIMENT, 'sentiment')
-            price = _enum(source_row.get('price'), PRICE, 'price', nullable=True)
-            action = _enum(source_row.get('action'), ACTION, 'action', nullable=True)
-            action_time = _enum(source_row.get('action_time'), ACTION_TIME,
-                                'action_time', nullable=True)
-            if (action is None) != (action_time is None):
-                raise ValueError('action 与 action_time 必须同时缺失或有值')
-            row = dict(symbol=symbol, message_id=str(message_id), namespace='post',
-                       message_type='post', published_at=when.isoformat(timespec='seconds'),
-                       sentiment=sentiment, price=price, action=action,
-                       action_time=action_time, source='xueqiu')
-            row['uid'] = uid(row)
-            if row['uid'] in seen:
-                raise ValueError('消息复合键重复')
-            seen.add(row['uid'])
-            rows.append(row)
+    else:
+        with audit.open(encoding='utf-8-sig', newline='') as stream:
+            reader = csv.DictReader(stream)
+            if not reader.fieldnames or not set(AUDIT_FIELDS) <= set(reader.fieldnames):
+                raise ValueError('audit.csv 缺少必要字段')
+            source_rows = list(reader)
+    for source_row in source_rows:
+        message_id = source_row.get('message_id')
+        kind = source_row.get('message_type')
+        if not message_id or kind != 'post':
+            raise ValueError('fixture 仅接受有 ID 的雪球主帖')
+        published = source_row.get('published_at')
+        when = cn_datetime(published)
+        sentiment = _enum(source_row.get('sentiment'), SENTIMENT, 'sentiment')
+        price = _enum(source_row.get('price'), PRICE, 'price', nullable=True)
+        action = _enum(source_row.get('action'), ACTION, 'action', nullable=True)
+        action_time = _enum(source_row.get('action_time'), ACTION_TIME,
+                            'action_time', nullable=True)
+        if (action is None) != (action_time is None):
+            raise ValueError('action 与 action_time 必须同时缺失或有值')
+        row = dict(symbol=symbol, message_id=str(message_id), namespace='post',
+                   message_type='post', published_at=when.isoformat(timespec='seconds'),
+                   sentiment=sentiment, price=price, action=action,
+                   action_time=action_time, source='xueqiu')
+        row['uid'] = uid(row)
+        if row['uid'] in seen:
+            raise ValueError('消息复合键重复')
+        seen.add(row['uid'])
+        rows.append(row)
     rows.sort(key=lambda row: (cn_datetime(row['published_at']), row['uid']))
     calendar = [dict(trade_date=bar['date'],
                      previous_trade_date=market[i-1]['date'] if i else None)

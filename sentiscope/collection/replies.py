@@ -1,6 +1,5 @@
 """Read discussion JSON in one browser session, without navigating between posts."""
 import argparse
-import csv
 import json
 import re
 import sys
@@ -9,7 +8,8 @@ import os
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
-from sentiscope.collection.xueqiu import clean, symbol, safe_csv, CST
+from sentiscope.collection.xueqiu import clean, symbol, CST
+from sentiscope.storage import save_collection_rows
 
 from sentiscope.collection.session import Client, Error, sync_playwright
 
@@ -133,8 +133,10 @@ def run(page,args):
         raise ValueError('check entry or permissions')
     client = Client(page)
     now = datetime.now(CST)
-    dest = Path('reply_data') / f'{args.site}_{args.stock}_{now:%Y%m%d_%H%M%S_%f}.csv'
-    print('CSV if rows found:',dest,flush=True)
+    dest_dir = Path('reply_data')
+    dest = dest_dir / 'replies.db'
+    run_id = f'{args.site}_{args.stock}_{now:%Y%m%d_%H%M%S_%f}'
+    print('SQLite DB if rows found:', dest, flush=True)
     total = 0
     from itertools import islice
     for pid in islice(posts(client,args),args.limit):
@@ -150,16 +152,30 @@ def run(page,args):
                 salt=os.getenv('EFUNDS_AUTHOR_KEY')
                 src='xueqiu' if args.site=='xq' else 'eastmoney'
                 author=hmac.new(salt.encode(),f'{src}:{uid}'.encode(),'sha256').hexdigest() if uid and salt else None
-                fresh.append([args.site,args.stock,pid,key,root,date.isoformat() if date else '',safe_csv(body),
-                              ref,root_status,parent,observed,author,likes])
+                fresh.append(dict(
+                    source=src,
+                    site=args.site,
+                    symbol=args.stock,
+                    id=str(pid),
+                    reply_id=str(key),
+                    root_id=str(pid),
+                    container_id=root,
+                    in_reply_to_comment_id=parent,
+                    parent=parent,
+                    time_cn=date.isoformat() if date else '',
+                    text=body,
+                    reported_status_id=ref,
+                    root_status_id=root_status,
+                    observed_at=observed,
+                    author_key=author,
+                    like_count=likes,
+                ))
             print('post',pid,'page',n,'outer',len(rows),'new incl children',len(seen)-before,'kept',len(fresh),flush=True)
             if fresh:
-                dest.parent.mkdir(exist_ok=True)
-                with dest.open('a',encoding='utf-8-sig',newline='') as file:
-                    writer=csv.writer(file)
-                    if not file.tell():
-                        writer.writerow(['site','requested_stock','requested_post_id','reply_id','container_id','time_cn','text','reported_status_id','root_status_id','in_reply_to_comment_id','observed_at','author_key','like_count'])
-                    writer.writerows(fresh)
+                dest_dir.mkdir(exist_ok=True)
+                save_collection_rows(dest_dir, args.stock, fresh, run_id=run_id, kind='reply',
+                                     source='xueqiu' if args.site=='xq' else 'eastmoney',
+                                     db_name='replies.db')
                 total+=len(fresh)
             if len(seen)==before:
                 print('no new ids, stopped',flush=True)

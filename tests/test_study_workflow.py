@@ -96,13 +96,18 @@ class StudyWorkflow(unittest.TestCase):
 
     def test_agent_modes_are_only_triggered_from_shared_study_workflow(self):
         agents=dict(status='complete',http_calls=1,agents={'evt':{}})
+        daily=dict(status='confirmed_single',http_calls=1,days=[])
         with patch('sentiscope.providers.opencode.request',return_value=(self.reply,0)), \
-                patch('sentiscope.analysis.study_agents.run_study',return_value=agents) as run:
+                patch('sentiscope.analysis.study_agents.run_study',return_value=agents) as run, \
+                patch('sentiscope.analysis.daily_agents.run_daily_judgments',return_value=daily) as run_daily:
             facts=self.run_target('facts-only',study_mode='facts')
             run.assert_not_called()
+            run_daily.assert_not_called()
             auto=self.run_target('auto',study_mode='auto')
         run.assert_called_once()
+        run_daily.assert_called_once()
         self.assertEqual(run.call_args.kwargs['agent_mode'],'auto')
+        self.assertEqual(run_daily.call_args.kwargs['agent_mode'],'auto')
         self.assertTrue(facts.exists())
         self.assertTrue(auto.exists())
 

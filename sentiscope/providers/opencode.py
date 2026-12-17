@@ -71,11 +71,11 @@ def request(secret,items,note='',*,prompt=PROMPT,parser=None,provider=PROVIDER):
     return (parser or parse)(content,items),usage.get('total_tokens')
 
 
-def complete(secret, prompt, text, max_tokens=4096, provider=PROVIDER, *,
-             before_request=None, session=None):
+def complete_messages(secret, messages, max_tokens=4096, provider=PROVIDER, *,
+                      before_request=None, session=None):
     body = dict(model=provider.model, temperature=0, max_tokens=max_tokens,
                 response_format={'type':'json_object'},
-                messages=[dict(role='system',content=prompt),dict(role='user',content=text)])
+                messages=list(messages))
     headers = {'Authorization':'Bearer '+secret}
     if provider.base in ROUTES.values():
         headers['x-opencode-session'] = session or SESSION
@@ -105,6 +105,18 @@ def complete(secret, prompt, text, max_tokens=4096, provider=PROVIDER, *,
             except ValueError:pass
             raise RuntimeError(f'Model HTTP {res.status_code} {hint}')
         time.sleep(max(5*(retry+1),int(res.headers.get('Retry-After','0'))))
+
+
+def complete(secret, prompt, text, max_tokens=4096, provider=PROVIDER, *,
+             before_request=None, session=None):
+    return complete_messages(
+        secret,
+        [dict(role='system', content=prompt), dict(role='user', content=text)],
+        max_tokens=max_tokens,
+        provider=provider,
+        before_request=before_request,
+        session=session,
+    )
 
 def load_cache(folder):
     cache = {}

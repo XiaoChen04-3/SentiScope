@@ -174,17 +174,24 @@ class ReportPayloadTests(unittest.TestCase):
         html = render_html(payload)
         self.assertIn(f'name="sentiscope-template-version" content="{TEMPLATE_VERSION}"', html)
 
-    def test_render_keeps_csv_and_matches_split_payload(self):
+    def test_render_writes_sqlite_without_csv_and_matches_split_payload(self):
+        from sentiscope.storage import db_file, load_report_payload, load_report_table
         rows = [_msg('1', 'post', sentiment='积极')]
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             path = render(rows, out, out)
             self.assertTrue(path.exists())
-            for csv_name in ('summary.csv', 'daily_signals.csv', 'actions.csv', 'audit.csv', 'joint.csv'):
-                self.assertTrue((out / csv_name).exists(), csv_name)
+            self.assertEqual(list(out.glob('*.csv')), [])
+            db_path = db_file(out)
+            self.assertTrue(db_path.exists())
+            for table_name in ('summary', 'daily_signals', 'actions', 'audit', 'joint'):
+                self.assertTrue(load_report_table(db_path, table_name), table_name)
+            db_payload = load_report_payload(db_path)
             data = json.loads(path.read_text('utf8').split('id="data">', 1)[1].split('</script>', 1)[0])
             self.assertEqual(data['report_schema'], REPORT_SCHEMA)
             self.assertEqual(data['post_summary']['total'], 1)
+            self.assertFalse(data['has_csv_files'])
+            self.assertEqual(data['overall'], db_payload['overall'])
 
 
 if __name__ == '__main__':

@@ -28,4 +28,7 @@ class Desktop(unittest.TestCase):
                 collect.assert_called_once()
                 request.assert_called_once()
                 self.assertNotIn('test-token',report.read_text('utf8'))
-                self.assertTrue((report.parent/'daily_signals.csv').exists())
+                self.assertFalse(list(report.parent.glob('*.csv')))
+                from sentiscope.storage import db_file, load_report_table
+                self.assertTrue(db_file(report.parent).exists())
+                self.assertEqual(len(load_report_table(db_file(report.parent), 'daily_signals')), 1)

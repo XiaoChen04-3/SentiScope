@@ -1,6 +1,7 @@
 """Beijing-time half-open trade windows and message-level aggregation."""
 from collections import defaultdict
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
+import math
 from statistics import median
 
 from sentiscope.analysis.authors import summarize as summarize_authors
@@ -107,6 +108,18 @@ def make_windows(posts, calendar, *, coverage=None, config=None, mode='review',
                     for gap_start,gap_end in gaps)
             rows.append(_window(symbol,kind,current,start,end,mode=mode,
                                 partial=partial,coverage_gap=gap))
+    if include_segments and days and normalized:
+        last_day=days[-1]
+        tail_start=_at(last_day,time(15,0))
+        if any(when>=tail_start for when,_ in normalized):
+            next_day=last_day+timedelta(days=1)
+            while next_day.weekday()>=5:
+                next_day+=timedelta(days=1)
+            tail_end=_at(next_day,time(9,30))
+            gap=any(tail_start<cn_datetime(gap_end) and tail_end>cn_datetime(gap_start)
+                    for gap_start,gap_end in gaps)
+            rows.append(_window(symbol,'pre',next_day,tail_start,tail_end,mode=mode,
+                                partial=True,coverage_gap=gap))
     if include_segments:
         cycles=sorted((row for row in rows if row['kind']=='cycle'),
                       key=lambda row:row['trade_date'])
@@ -126,17 +139,59 @@ def make_windows(posts, calendar, *, coverage=None, config=None, mode='review',
     return rows
 
 
-def aggregate(window, posts, *, config=None):
-    """Aggregate one window through the existing report and direction counters."""
+def _msg_id(row):
+    return str(row.get('message_id') or row.get('id') or '')
+
+
+def _parent_lookup_key(row):
+    parent = row.get('parent_id')
+    if parent not in (None, '', '0', '-1') and str(parent) != str(row.get('root_id') or ''):
+        return ('comment', str(parent))
+    root = row.get('root_id')
+    if root not in (None, ''):
+        return ('post', str(root))
+    return None
+
+
+def _like_asof_blocked(rows, mode, cutoff_dt):
+    if mode != 'asof':
+        return False
+    if cutoff_dt is None:
+        return True
+    for row in rows:
+        last_obs = row.get('last_observed_at') or row.get('observed_at')
+        if not last_obs:
+            return True
+        try:
+            if cn_datetime(last_obs) > cutoff_dt:
+                return True
+        except (TypeError, ValueError):
+            return True
+    return False
+
+
+def aggregate(window, posts, *, config=None, cutoff=None):
+    """Aggregate one window through post counters plus reply propagation structure."""
     start,end=cn_datetime(window['start']),cn_datetime(window['end'])
+    cutoff_dt=cn_datetime(cutoff) if cutoff is not None else None
     rows=[]
+    replies=[]
+    by_ns_id={}
     for row in posts:
-        if (row.get('symbol')!=window['symbol'] or row.get('message_type')!='post'
-                or row.get('source','xueqiu')!='xueqiu'):
+        if row.get('symbol')!=window['symbol'] or row.get('source','xueqiu')!='xueqiu':
             continue
         when=cn_datetime(row['published_at'])
+        if cutoff_dt is not None and when>cutoff_dt:
+            continue
+        ns='post' if row.get('message_type')=='post' else 'comment'
+        mid=_msg_id(row)
+        if mid:
+            by_ns_id[(ns,mid)]=row
         if start<=when<end:
-            rows.append(row)
+            if ns=='post':
+                rows.append(row)
+            else:
+                replies.append(row)
     counted=stats(rows)
     data=dict(window)
     data.update(counted)
@@ -160,6 +215,86 @@ def aggregate(window, posts, *, config=None):
     author_summary=summarize_authors(window['symbol'],'全期',rows)
     data['S_combined']=author_summary['S_combined']
     data['author_comparison_status']='available' if data['authors'] else 'unavailable'
+
+    # Reply & propagation structure metrics (parallel to pure-post counters).
+    reply_stats=stats(replies)
+    all_msgs=rows+replies
+    all_stats=stats(all_msgs)
+    data['reply_total']=reply_stats['total']
+    data['reply_positive']=reply_stats['positive']
+    data['reply_negative']=reply_stats['negative']
+    data['reply_neutral']=reply_stats['neutral']
+    data['reply_scored']=reply_stats['scored']
+    data['S_reply']=reply_stats['S']
+    data['all_total']=all_stats['total']
+    data['all_scored']=all_stats['scored']
+    data['S_all']=all_stats['S']
+    data['reply_divergence']=(round(reply_stats['S']-data['S'],6)
+                              if reply_stats['S'] is not None and data['S'] is not None else None)
+    data['reply_ratio']=round(len(replies)/len(rows),6) if rows else None
+    nested=sum((row.get('depth') or 0)>=2 or (bool(row.get('container_id'))
+               and str(row.get('parent_id') or '')!=str(row.get('root_id') or ''))
+               for row in replies)
+    data['nested_count']=nested
+    data['nested_ratio']=round(nested/len(replies),6) if replies else None
+    pos_all,neg_all=all_stats['positive'],all_stats['negative']
+    data['disagreement']=(round(2*min(pos_all,neg_all)/(pos_all+neg_all),6)
+                          if (pos_all+neg_all)>0 else None)
+
+    same_parent=diff_parent=0
+    thread_counts=defaultdict(int)
+    reactivated=set()
+    for row in all_msgs:
+        if row.get('sentiment') in ('积极','消极','中性'):
+            tid=str(row.get('root_id') or _msg_id(row) or '')
+            if tid:
+                thread_counts[tid]+=1
+    for row in replies:
+        root_id=str(row.get('root_id') or '')
+        if root_id:
+            root_msg=by_ns_id.get(('post',root_id))
+            if root_msg and cn_datetime(root_msg['published_at'])<start:
+                reactivated.add(root_id)
+        rs=row.get('sentiment')
+        if rs not in ('积极','消极'):
+            continue
+        pkey=_parent_lookup_key(row)
+        parent_row=by_ns_id.get(pkey) if pkey else None
+        if not parent_row and root_id:
+            parent_row=by_ns_id.get(('post',root_id))
+        ps=parent_row.get('sentiment') if parent_row else None
+        if ps in ('积极','消极'):
+            if rs==ps:
+                same_parent+=1
+            else:
+                diff_parent+=1
+    pair_n=same_parent+diff_parent
+    data['pair_parent_n']=pair_n
+    data['echo_rate']=round(same_parent/pair_n,6) if pair_n else None
+    data['flip_rate']=round(diff_parent/pair_n,6) if pair_n else None
+    total_thread_msgs=sum(thread_counts.values())
+    data['active_threads']=len(thread_counts)
+    data['thread_hhi']=(round(sum((cnt/total_thread_msgs)**2 for cnt in thread_counts.values()),6)
+                        if total_thread_msgs else None)
+    data['reactivated_threads']=len(reactivated)
+
+    if _like_asof_blocked(all_msgs,window.get('mode'),cutoff_dt):
+        data['S_like_weighted']=None
+    else:
+        w_num=w_den=0.0
+        for row in all_msgs:
+            s=row.get('sentiment')
+            if s not in ('积极','消极','中性'):
+                continue
+            likes=row.get('like_count')
+            weight=1.0+math.log1p(max(0,int(likes) if likes is not None else 0))
+            w_den+=weight
+            if s=='积极':
+                w_num+=weight
+            elif s=='消极':
+                w_num-=weight
+        data['S_like_weighted']=round(w_num/w_den,6) if w_den>0 else None
+
     data['quality_flags']=sorted(set(window.get('quality_flags',[])
         +(['unknown_authors'] if data['key_coverage'] is None or data['key_coverage']<1 else [])
         +(['small_sample_s'] if data['scored']<_config(config,'s_min',10) else [])))

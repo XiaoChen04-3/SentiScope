@@ -113,8 +113,12 @@ if __name__ == '__main__':
     parser.add_argument('--split', default='dev')
     parser.add_argument('--messages', type=Path, help='Original messages with publication timestamps')
     args = parser.parse_args()
-    with args.reference.open(encoding='utf-8-sig', newline='') as f:
-        ref = index(csv.DictReader(f))
+    if args.reference.suffix.lower() in ('.db', '.sqlite', '.sqlite3'):
+        from sentiscope.storage import load_report_table
+        ref = index(load_report_table(args.reference, 'audit'))
+    else:
+        with args.reference.open(encoding='utf-8-sig', newline='') as f:
+            ref = index(csv.DictReader(f))
     selected = [k for k in ref if args.split == 'all' or ref[k]['split'] == args.split]
     if args.messages:
         raw = align(ref, index(read(args.messages)))

@@ -41,7 +41,16 @@ def read(path):
 
 def inputs(files):
     for path in sorted(set(map(Path,files))):
-        if path.suffix=='.jsonl':
+        suffix = path.suffix.lower()
+        if suffix in ('.db', '.sqlite', '.sqlite3'):
+            from sentiscope.storage import load_collection_rows
+            for r in load_collection_rows(path):
+                yield dict(
+                    r,
+                    id=r.get('id') or r.get('post_id') or r.get('root_id') or r.get('message_id'),
+                    time_cn=r.get('time_cn') or r.get('published_at'),
+                )
+        elif suffix == '.jsonl':
             yield from read(path)
         else:
             with path.open(encoding='utf-8-sig',newline='') as stream:

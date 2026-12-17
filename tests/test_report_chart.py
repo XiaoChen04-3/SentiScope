@@ -187,9 +187,10 @@ class ReportChartTests(unittest.TestCase):
                 page.locator('#focus button[aria-label="上一事件"]').click()
                 self.assertIn('乐观伴随上涨', page.locator('#focus').inner_text())
 
-                # Single complete cycle: alternating open & break intervals across days, no price polyline
+                # Sessions mode: alternating open & break intervals across days with daily close price overlay
                 page.goto((root / 'single.html').as_uri(), wait_until='load')
-                self.assertEqual(page.locator('#chart svg polyline').count(), 0)
+                self.assertEqual(page.locator('#chart svg polyline').count(), 1)
+                self.assertIn('整日周期基准', page.locator('#legend').inner_text())
                 self.assertIn('开盘与休市时段', page.locator('#studyGrain').inner_text())
                 self.assertNotIn('单周期六段', page.locator('#studyGrain').inner_text())
                 chart_txt = page.locator('#chart svg').text_content()

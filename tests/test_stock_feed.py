@@ -1,5 +1,4 @@
 """Offline checks. No network, account or real user records required."""
-import csv
 import json
 import tempfile
 import unittest
@@ -8,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from sentiscope.collection.feed import run
+from sentiscope.storage import load_collection_rows
 
 
 class FeedTests(unittest.TestCase):
@@ -44,15 +44,14 @@ class FeedTests(unittest.TestCase):
             run(self.ctx,self.args)
         self.assertEqual(self.fetch.call_count,6)
         self.assertEqual(self.ctx.new_page.call_count,2)
-        self.assertEqual(len(list(self.args.out.glob("*/*.csv"))),2)
-        for f in self.args.out.glob("*/*.csv"):
-            with f.open(encoding="utf-8-sig") as stream:
-                self.assertEqual([x["id"] for x in csv.DictReader(stream)],["1","2","3"])
-            self.assertEqual(len(f.with_suffix(".jsonl").read_text("utf8").splitlines()),3)
+        self.assertEqual(list(self.args.out.glob("*/*.csv")),[])
+        dbs = list(self.args.out.glob("*/*.db"))
+        self.assertEqual(len(dbs),2)
+        for db_path in dbs:
+            self.assertEqual([x["id"] for x in load_collection_rows(db_path)],["1","2","3"])
 
     def test_author_metadata(self):
         from sentiscope.analysis.sentiment import post, payload
-        from sentiscope.messages import read
 
         def response(path, q):
             data = self.response(path, q)
@@ -65,7 +64,7 @@ class FeedTests(unittest.TestCase):
         self.fetch.side_effect = response
         with patch.dict('os.environ', EFUNDS_AUTHOR_KEY=''):
             run(self.ctx, self.args)
-        rows = [post(x) for x in read(next(self.args.out.glob('*/*.jsonl')))]
+        rows = [post(x) for x in load_collection_rows(next(self.args.out.glob('*/*.db')))]
         self.assertEqual(len({r['author_key'] for r in rows}), 1)
         self.assertEqual(len(rows[0]['author_key']), 64)
         self.assertEqual(rows[0]['followers_count'], 10001)
@@ -114,7 +113,7 @@ class FeedTests(unittest.TestCase):
         run(self.ctx, self.args)
         self.assertEqual(self.fetch.call_count, 1)
         self.assertEqual(self.report()["exported"], 2)
-        self.assertEqual(len(next(self.args.out.glob("*/*.jsonl")).read_text("utf8").splitlines()), 2)
+        self.assertEqual(len(load_collection_rows(next(self.args.out.glob("*/*.db")))), 2)
 
 
 if __name__ == "__main__":

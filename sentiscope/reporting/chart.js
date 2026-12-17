@@ -109,6 +109,7 @@
       const hasHalfByDate = new Set(
         idx.windows.filter(w => w.kind === 'half' && ((w.total || 0) > 0 || w.is_complete !== false)).map(w => w.trade_date)
       );
+      const cycleByDate = new Map(idx.cycles.map(c => [c.trade_date, c]));
       const list = idx.windows
         .filter(w => {
           if (!((w.total || 0) > 0 || w.is_complete !== false)) return false;
@@ -116,11 +117,16 @@
           return w.kind === 'hour' && !hasHalfByDate.has(w.trade_date);
         })
         .sort((a, b) => (a.start || '').localeCompare(b.start || '') || (a.end || '').localeCompare(b.end || ''));
-      return { items: list, showPrice: false, isSessions: true };
+      const hasDailyPrice = list.some(w => {
+        const pc = cycleByDate.get(w.trade_date);
+        return pc && pc.close != null && Number.isFinite(Number(pc.close));
+      });
+      return { items: list, showPrice: hasDailyPrice, isSessions: true, cycleByDate };
     }
     if (grain === 'days') {
-      const daysList = (data.post_days || data.days || []).slice().sort((a, b) => (a.day || '').localeCompare(b.day || ''));
-      return { items: daysList, showPrice: daysList.some(d => d.close != null), isSessions: false };
+      const daySource = (data.days?.length ? data.days : data.post_days) || [];
+      const daysList = daySource.slice().sort((a, b) => (a.day || '').localeCompare(b.day || ''));
+      return { items: daysList, showPrice: daysList.some(d => d.close != null), isSessions: false, cycleByDate: null };
     }
     const list = idx.windows
       .filter(w => w.kind === grain && (grain === 'cycle' || w.is_complete !== false))
@@ -129,6 +135,7 @@
       items: list,
       showPrice: grain === 'cycle' && list.some(w => w.close != null && Number.isFinite(Number(w.close))),
       isSessions: false,
+      cycleByDate: null,
     };
   }
 
@@ -151,19 +158,19 @@
 
   function drawChart(container, data, idx, state, handlers) {
     container.replaceChildren();
-    const { items: allItems, showPrice, isSessions } = buildSeries(data, idx, state);
+    const { items: allItems, showPrice, isSessions, cycleByDate } = buildSeries(data, idx, state);
 
     if (!allItems.length) {
       container.append(htmlEl('div', '暂无可绘制的窗口或自然日数据。', 'chart-empty'));
       return;
     }
 
-    // Window > 30 handling: show recent 30 unless expanded or selected item is earlier
+    // Window > limit handling: show recent 40 (sessions) or 30 unless expanded
     let items = allItems;
-    const limit = 30;
+    const limit = isSessions ? 40 : 30;
     let clipped = false;
     if (allItems.length > limit && !state.showAllWindows) {
-      const activeId = isSessions ? state.segmentId : state.windowId;
+      const activeId = isSessions ? (state.segmentId || state.windowId) : state.windowId;
       const selIndex = allItems.findIndex(x => (x.window_id && x.window_id === activeId) || (x.day && x.day === activeId));
       if (selIndex >= 0 && selIndex < allItems.length - limit) {
         items = allItems.slice(Math.max(0, selIndex - 2), Math.min(allItems.length, selIndex + limit - 2));
@@ -177,7 +184,7 @@
       const bar = htmlEl('div', '', 'row');
       bar.style.marginBottom = '6px';
       bar.append(htmlEl('small', clipped ? `当前显示 ${items.length} / ${allItems.length} 个时段` : `显示全部 ${allItems.length} 个时段`));
-      const tog = htmlEl('button', state.showAllWindows ? '仅看最近 30 个' : `查看全部 ${allItems.length} 个`, 'link');
+      const tog = htmlEl('button', state.showAllWindows ? `仅看最近 ${limit} 个` : `查看全部 ${allItems.length} 个`, 'link');
       tog.type = 'button';
       tog.onclick = () => {
         state.showAllWindows = !state.showAllWindows;
@@ -188,14 +195,19 @@
     }
 
     const W = Math.max(320, container.clientWidth || 780);
-    const H = isSessions ? 290 : 282;
+    const H = isSessions ? 298 : 282;
     const L = W < 440 ? 36 : 48;
     const R = W - 8;
     const step = (R - L) / items.length;
     const X = i => L + step * (i + 0.5);
 
-    const metricKey = state.metric || 'S';
-    const nKey = metricKey === 'S' ? 'scored' : metricKey === 'E' ? 'E_n' : 'B_n';
+    const metricKey = state.metric === 'S_all' ? 'S' : (state.metric || 'S');
+    const getVal = (row, mk) => (mk === 'S' && row && row.S_all != null) ? row.S_all : row?.[mk];
+    const getCount = (row, mk) => {
+      if (!row) return 0;
+      if (mk === 'S') return (row.S_all != null ? (row.all_scored ?? row.scored) : row.scored) ?? 0;
+      return (mk === 'E' ? row.E_n : row.B_n) ?? 0;
+    };
     const minReq = metricKey === 'S' ? idx.thresholds.s_min : metricKey === 'E' ? idx.thresholds.e_min : idx.thresholds.b_min;
     const metricLabel = metricKey === 'S' ? '净情绪 S' : metricKey === 'E' ? '净预期 E' : '净交易倾向 B';
 
@@ -212,20 +224,29 @@
       tip.replaceChildren();
       const range = itemRangeText(item, isSessions ? 'sessions' : state.grain);
       const titleLbl = isSessions ? itemAriaLabel(item, 'sessions') : itemLabel(item, state.grain);
-      const line1 = htmlEl('div', `${titleLbl} · ${item.total ?? 0} 条主帖`);
+      const totalCnt = (item.all_total != null ? item.all_total : item.total) ?? 0;
+      const splitTxt = (item.reply_total || 0) > 0 ? `（主帖 ${item.total ?? 0} / 评论 ${item.reply_total}）` : '';
+      const line1 = htmlEl('div', `${titleLbl} · ${totalCnt} 条发言${splitTxt}`);
       const lineRange = htmlEl('div', range);
       tip.append(line1, lineRange);
-      if (item.close != null) {
-        tip.append(htmlEl('div', `收盘 ${fmtPrice(item.close)} · ${fmtPct(item.pct_chg)}`));
+      const pc = isSessions && cycleByDate ? cycleByDate.get(item.trade_date) : null;
+      const priceSrc = pc || item;
+      if (priceSrc && priceSrc.close != null) {
+        const prefix = pc ? '当日收盘 ' : '收盘 ';
+        tip.append(htmlEl('div', `${prefix}${fmtPrice(priceSrc.close)} · ${fmtPct(priceSrc.pct_chg)}`));
       }
-      const val = item[metricKey];
-      const cnt = item[nKey] ?? 0;
+      const val = getVal(item, metricKey);
+      const cnt = getCount(item, metricKey);
       const lowNote = cnt > 0 && cnt < minReq ? '（样本少）' : '';
       tip.append(htmlEl('div', `${metricLabel} ${fmtNum(val)}（${cnt} 条）${lowNote}`));
+      const pcVal = pc ? getVal(pc, metricKey) : null;
+      if (pc && pcVal != null) {
+        tip.append(htmlEl('div', `整日周期 ${metricLabel} ${fmtNum(pcVal)}（${getCount(pc, metricKey)} 条）`));
+      }
       if (item.is_complete === false || item.coverage_status === 'partial') {
         tip.append(htmlEl('div', '状态：覆盖不完整'));
       }
-      const evts = item.window_id ? (idx.eventsByWindow.get(item.window_id) || []) : [];
+      const evts = (pc?.window_id ? idx.eventsByWindow.get(pc.window_id) : null) || (item.window_id ? idx.eventsByWindow.get(item.window_id) : null) || [];
       if (evts.length) {
         tip.append(htmlEl('div', `研究事件：${evts.length} 个`));
       }
@@ -238,6 +259,20 @@
       tip.hidden = true;
     };
 
+    // Build day-level anchor index in sessions mode (last segment of each trade_date)
+    const dayGroups = [];
+    if (isSessions) {
+      let cur = null;
+      items.forEach((item, i) => {
+        if (!cur || cur.trade_date !== item.trade_date) {
+          cur = { trade_date: item.trade_date, startIdx: i, endIdx: i, cycle: cycleByDate?.get(item.trade_date) || null };
+          dayGroups.push(cur);
+        } else {
+          cur.endIdx = i;
+        }
+      });
+    }
+
     // Price panel (top half when showPrice is true)
     let base = 136;
     let scale = 100;
@@ -246,8 +281,10 @@
     if (showPrice) {
       base = 204;
       scale = 44;
-      const validCloses = items.map(x => (x.close != null && Number.isFinite(Number(x.close)) ? Number(x.close) : null));
-      const nums = validCloses.filter(v => v !== null);
+      const validCloses = isSessions
+        ? dayGroups.map(g => (g.cycle?.close != null && Number.isFinite(Number(g.cycle.close)) ? { i: g.endIdx, close: Number(g.cycle.close), cycle: g.cycle } : null))
+        : items.map((x, i) => (x.close != null && Number.isFinite(Number(x.close)) ? { i, close: Number(x.close), cycle: x } : null));
+      const nums = validCloses.filter(Boolean).map(v => v.close);
       const ticks = niceTicks(Math.min(...nums), Math.max(...nums), 4);
       const pMin = ticks[0];
       const pMax = ticks[ticks.length - 1];
@@ -256,6 +293,25 @@
       const botY = 138;
       YPrice = p => topY + ((pMax - p) / pSpan) * (botY - topY);
 
+      if (isSessions) {
+        items.forEach((item, i) => {
+          if (item.kind === 'pre' || item.kind === 'lunch') {
+            svg.append(el('rect', {
+              x: (X(i) - step * 0.48).toFixed(1),
+              width: (step * 0.96).toFixed(1),
+              y: '14',
+              height: '240',
+              fill: '#f3f6fc',
+              rx: '4',
+            }));
+          }
+          if (i > 0 && item.trade_date !== items[i - 1].trade_date) {
+            const dx = (X(i) - step * 0.5).toFixed(1);
+            svg.append(el('path', { d: `M${dx} 14V254`, stroke: '#d6dfee', 'stroke-dasharray': '3 3' }));
+          }
+        });
+      }
+
       for (const tv of ticks) {
         const y = YPrice(tv);
         svg.append(el('text', { x: L - 8, y: y + 4, fill: '#718097', 'text-anchor': 'end', 'font-size': '11' }, tv >= 1000 ? tv.toFixed(0) : tv.toFixed(2)));
@@ -263,7 +319,9 @@
       }
 
       // Highlight selected window band
-      const selIdx = items.findIndex(x => (x.window_id && x.window_id === state.windowId) || (x.day && x.day === state.windowId));
+      const selIdx = isSessions
+        ? items.findIndex(x => x.window_id && x.window_id === state.segmentId)
+        : items.findIndex(x => (x.window_id && x.window_id === state.windowId) || (x.day && x.day === state.windowId));
       if (selIdx >= 0) {
         svg.append(el('rect', {
           x: (X(selIdx) - step * 0.45).toFixed(1),
@@ -278,9 +336,10 @@
       // Split into contiguous runs across missing closes
       const runs = [];
       let curRun = [];
-      for (let i = 0; i < items.length; i++) {
-        if (validCloses[i] !== null) {
-          curRun.push({ i, cx: X(i), cy: YPrice(validCloses[i]) });
+      for (let idxPt = 0; idxPt < validCloses.length; idxPt++) {
+        const pt = validCloses[idxPt];
+        if (pt !== null) {
+          curRun.push({ i: pt.i, cx: X(pt.i), cy: YPrice(pt.close), cycle: pt.cycle });
         } else if (curRun.length) {
           runs.push(curRun);
           curRun = [];
@@ -312,6 +371,20 @@
             'stroke-width': '2.6',
             'stroke-linejoin': 'round',
             'stroke-linecap': 'round',
+          }));
+        }
+      }
+      if (isSessions) {
+        for (const pt of validCloses) {
+          if (!pt) continue;
+          const isDayActive = state.windowId && pt.cycle?.window_id === state.windowId;
+          svg.append(el('circle', {
+            cx: X(pt.i).toFixed(1),
+            cy: YPrice(pt.close).toFixed(1),
+            r: isDayActive ? '5' : '3.5',
+            stroke: '#345fe3',
+            'stroke-width': '2',
+            fill: 'white',
           }));
         }
       }
@@ -360,13 +433,32 @@
       }));
     }
 
+    // Whole-day cycle sentiment anchor line across each trade_date in sessions mode
+    if (isSessions && dayGroups.length) {
+      for (const g of dayGroups) {
+        const cv = getVal(g.cycle, metricKey);
+        if (cv != null && Number.isFinite(Number(cv))) {
+          const yCycle = base - Number(cv) * scale;
+          const x1 = (X(g.startIdx) - step * 0.42).toFixed(1);
+          const x2 = (X(g.endIdx) + step * 0.42).toFixed(1);
+          svg.append(el('path', {
+            d: `M${x1} ${yCycle.toFixed(1)}H${x2}`,
+            stroke: '#5b46c9',
+            'stroke-width': '1.6',
+            'stroke-dasharray': '3 3',
+            opacity: '0.8',
+          }));
+        }
+      }
+    }
+
     // Bars, points, event diamonds, x-labels, and hit areas
     const hitNodes = [];
     items.forEach((item, i) => {
       const cx = X(i);
-      const rawVal = item[metricKey];
+      const rawVal = getVal(item, metricKey);
       const v = rawVal != null && Number.isFinite(Number(rawVal)) ? Number(rawVal) : null;
-      const cnt = Number(item[nKey] ?? 0);
+      const cnt = Number(getCount(item, metricKey));
       const low = cnt > 0 && cnt < minReq;
       const bw = Math.min(step * 0.54, 38);
       const evts = item.window_id ? (idx.eventsByWindow.get(item.window_id) || []) : [];
@@ -487,8 +579,10 @@
       const selectThis = () => {
         if (isSessions) {
           state.segmentId = item.window_id;
+          const pc = cycleByDate?.get(item.trade_date) || null;
+          if (pc?.window_id) state.windowId = pc.window_id;
           showTip(item, cx);
-          if (handlers.onSelectSegment) handlers.onSelectSegment(item);
+          if (handlers.onSelectSegment) handlers.onSelectSegment(item, pc);
         } else if (handlers.onSelectWindow) {
           handlers.onSelectWindow(item.window_id || item.day);
         }

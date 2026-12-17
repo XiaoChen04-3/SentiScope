@@ -9,6 +9,7 @@ from sentiscope.analysis.sentiment import uid, payload, validated_label_pairs
 from sentiscope.messages import cn_datetime, digest, read
 from sentiscope.providers.instruments import resolve
 from sentiscope.reporting.report import summary, stats
+from sentiscope.storage import db_file, load_report_table
 
 
 def stamp(value):
@@ -44,8 +45,12 @@ def freeze(folder, cutoff=None, threshold=.5):
             review.append(k)
         rows.append(dict(row, **{key: label.get(key) for key in
                                   ('sentiment','price','action','action_time','evidence','rules')}, body=body))
-    with (folder/'summary.csv').open(encoding='utf-8-sig', newline='') as f:
-        saved = [d for d in csv.DictReader(f) if d['scope']=='全部']
+    db_path = db_file(folder)
+    if db_path.exists():
+        saved = [d for d in load_report_table(db_path, 'summary') if d['scope'] == '全部']
+    else:
+        with (folder/'summary.csv').open(encoding='utf-8-sig', newline='') as f:
+            saved = [d for d in csv.DictReader(f) if d['scope']=='全部']
     end = stamp(cutoff) if cutoff else None
     for row in rows:
         if row['action'] is None:
@@ -58,7 +63,9 @@ def freeze(folder, cutoff=None, threshold=.5):
     check = (summary(rows) if len(dated)==len(rows) else [dict(scope='全部',day='全期',delta=None,**stats(rows))])
     for a, b in zip(saved, (d for d in check if d['scope']=='全部'), strict=True):
         for key in b:
-            if a[key] != ('' if b[key] is None else str(b[key])):
+            left = '' if a.get(key) is None else str(a.get(key))
+            right = '' if b[key] is None else str(b[key])
+            if left != right:
                 raise ValueError('指标无法复算 '+key)
     exclusions = Counter()
     groups, strata = defaultdict(list), defaultdict(list)

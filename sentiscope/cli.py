@@ -3,7 +3,7 @@ import argparse
 import os
 from datetime import datetime
 from pathlib import Path
-from sentiscope.messages import CN, cn_range, read
+from sentiscope.messages import CN, cn_range, inputs, read
 from sentiscope.analysis.sentiment import post, uid
 from sentiscope.analysis.workflow import analyze_target, fork_run
 from sentiscope.collection.crawler import crawl
@@ -20,7 +20,11 @@ def main():
     parser.add_argument('--open', dest='open_report',
                         action='store_true', help='生成后用默认浏览器打开报告')
     parser.add_argument('--study-cutoff', help='按北京时间复算的决策截止时间')
-    parser.add_argument('--threads', action='store_true', help='同时读取楼内回复')
+    parser.add_argument('--threads', action='store_true', help='开启楼中楼回复全量读取与分析（默认关闭）')
+    parser.add_argument('--threads-mode', choices=('off', 'smart', 'full'), default='off',
+                        help='楼中楼回复抓取与分析模式（默认 off 关闭）')
+    parser.add_argument('--refresh', action='store_true', help='忽略本地数据库已有数据，强制重新爬取')
+    parser.add_argument('--limit', type=int, default=None, help='可选：限制最多采集主帖数（默认不限）')
     args = parser.parse_args()
     provider = key = None
     if not args.offline:
@@ -42,9 +46,11 @@ def main():
         out.mkdir(parents=True)
     print('输出目录', out)
     file = (args.resume or out)/'messages.jsonl'
+    threads_mode = 'full' if args.threads else args.threads_mode
     if args.input or file.exists():
         rows = {}
-        for r in read(args.input or file):
+        source_rows = inputs([args.input]) if args.input else read(file)
+        for r in source_rows:
             if r['symbol'] != code:
                 continue
             x = r if 'message_id' in r else post(r)
@@ -53,7 +59,23 @@ def main():
     elif args.offline:
         parser.error('无可用消息')
     else:
-        rows = crawl(code, out, threads=args.threads)
+        db_path = Path('.work/sentiment.db')
+        cached_rows = []
+        if not args.refresh:
+            from sentiscope.storage import load_canonical_messages
+            cached_rows = load_canonical_messages(db_path, symbol=code)
+        if cached_rows:
+            print(f'数据库已存在 {code} 数据 {len(cached_rows)} 条，跳过爬虫直接分析')
+            dedup = {}
+            for r in cached_rows:
+                x = r if 'message_id' in r else post(r)
+                dedup[uid(x)] = x
+            rows = list(dedup.values())
+        else:
+            rows = crawl(code, out, threads=threads_mode, store_db=db_path,
+                         limit=args.limit, market_cache_dir=Path('market_daily'))
+    if threads_mode == 'off':
+        rows = [r for r in rows if r.get('message_type', 'post') == 'post']
     if not rows:
         raise ValueError('无该标的消息')
     def study_market_policy(code, rows, out, folder):

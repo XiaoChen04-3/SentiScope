@@ -1,7 +1,6 @@
-"""Per-page local exports and atomic progress reports."""
-import csv
+"""Per-page local SQLite storage and atomic progress reports."""
 import json
-from sentiscope.collection.xueqiu import safe_csv
+from sentiscope.storage import save_collection_page, save_collection_rows
 
 
 def save_report(folder, report):
@@ -10,14 +9,9 @@ def save_report(folder, report):
     temp.replace(folder / "report.json")
 
 
-def append_rows(folder, code, rows):
+def append_rows(folder, code, rows, *, page_info=None):
     if not rows:
         return
-    with (folder/f"{code}.csv").open("a", encoding="utf-8-sig", newline="") as cf, \
-         (folder/f"{code}.jsonl").open("a", encoding="utf-8") as jf:
-        writer = csv.writer(cf)
-        if not cf.tell():
-            writer.writerow(rows[0].keys())
-        for row in rows:
-            writer.writerow(map(safe_csv, row.values()))
-            jf.write(json.dumps(row, ensure_ascii=False)+"\n")
+    save_collection_rows(folder, code, rows, kind="post", source="xueqiu")
+    if page_info is not None:
+        save_collection_page(folder, code, page_info)

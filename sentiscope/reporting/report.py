@@ -1,15 +1,14 @@
 """Report only observed dates. Never infer a trade from attitude."""
-import csv
 import json
 from collections import Counter, defaultdict
 from datetime import timedelta
 from pathlib import Path
 from sentiscope.messages import atomic_path, cn_datetime, cn_day, read, safe_error
-from sentiscope.collection.xueqiu import safe_csv
 from sentiscope.providers.market import series
 from sentiscope.analysis.timeline import signals, directions, joint
 from sentiscope.analysis.authors import LONG_CHARS, LONG_WEIGHT, MIN_FANS, comparisons
 from sentiscope.analysis.sentiment import uid
+from sentiscope.storage import db_file, load_report_payload, save_report_bundle
 
 
 REPORT_SCHEMA = 'report-2'
@@ -18,15 +17,9 @@ _NON_CYCLE_PRICE_FIELDS = (
     'open', 'high', 'low', 'close', 'pre_close', 'pct_chg', 'gap_pct',
     'intraday_pct', 'market_pct', 'industry_pct', 'excess_market_pp',
     'excess_industry_pp', 'previous_pct_chg', 'vol', 'amount', 'volume_ratio',
+    'amplitude_pct', 'close_position', 'am_pct_chg', 'pm_pct_chg',
+    'ret_5d_pct', 'ret_20d_pct', 'streak_days', 'ma5_dist_pct', 'ma20_dist_pct', 'pos_20d',
 )
-
-
-def table(file, rows):
-    with file.open('w', encoding='utf-8-sig', newline='') as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else [])
-        w.writeheader()
-        for r in rows:
-            w.writerow({k: safe_csv(v) for k, v in r.items()})
 
 
 def _filter_study_window(row, mode, referenced_ids, cov_start, cov_end):
@@ -84,11 +77,17 @@ def _study_page(study, rows):
         'price_up', 'price_down', 'price_flat', 'B', 'B_n',
         'buy', 'add', 'sell', 'reduce', 'hold', 'wait',
         'authors', 'key_coverage', 'S_combined', 'author_comparison_status', 'author_max_share',
+        'reply_total', 'reply_scored', 'S_reply', 'all_total', 'all_scored', 'S_all',
+        'reply_divergence', 'reply_ratio', 'nested_count', 'nested_ratio', 'disagreement',
+        'pair_parent_n', 'echo_rate', 'flip_rate', 'active_threads', 'thread_hhi',
+        'reactivated_threads', 'S_like_weighted',
         'price_trade_n', 'price_trade_same', 'price_trade_diff',
         'sent_price_n', 'sent_price_diff', 'sent_trade_n', 'sent_trade_diff', 'triple_n', 'triple_diff',
         'open', 'high', 'low', 'close', 'pre_close', 'pct_chg', 'gap_pct', 'intraday_pct',
         'market_pct', 'industry_pct', 'excess_market_pp', 'excess_industry_pp', 'previous_pct_chg',
-        'vol', 'amount', 'volume_ratio', 'is_complete', 'coverage_status',
+        'vol', 'amount', 'volume_ratio', 'amplitude_pct', 'close_position',
+        'am_pct_chg', 'pm_pct_chg', 'ret_5d_pct', 'ret_20d_pct', 'streak_days',
+        'ma5_dist_pct', 'ma20_dist_pct', 'pos_20d', 'is_complete', 'coverage_status',
         'quality_flags', 'market_status', 'market_source_status',
         'market_event_status', 'market_event_coverage',
     )
@@ -99,11 +98,17 @@ def _study_page(study, rows):
         'price_up', 'price_down', 'price_flat', 'B', 'B_n',
         'buy', 'add', 'sell', 'reduce', 'hold', 'wait',
         'authors', 'key_coverage', 'S_combined', 'author_comparison_status', 'author_max_share',
+        'reply_total', 'reply_scored', 'S_reply', 'all_total', 'all_scored', 'S_all',
+        'reply_divergence', 'reply_ratio', 'nested_count', 'nested_ratio', 'disagreement',
+        'pair_parent_n', 'echo_rate', 'flip_rate', 'active_threads', 'thread_hhi',
+        'reactivated_threads', 'S_like_weighted',
         'price_trade_n', 'price_trade_same', 'price_trade_diff',
         'sent_price_n', 'sent_price_diff', 'sent_trade_n', 'sent_trade_diff', 'triple_n', 'triple_diff',
         'open', 'high', 'low', 'close', 'pre_close', 'pct_chg', 'gap_pct', 'intraday_pct',
         'market_pct', 'industry_pct', 'excess_market_pp', 'excess_industry_pp', 'previous_pct_chg',
-        'vol', 'amount', 'volume_ratio', 'is_complete', 'coverage_status',
+        'vol', 'amount', 'volume_ratio', 'amplitude_pct', 'close_position',
+        'am_pct_chg', 'pm_pct_chg', 'ret_5d_pct', 'ret_20d_pct', 'streak_days',
+        'ma5_dist_pct', 'ma20_dist_pct', 'pos_20d', 'is_complete', 'coverage_status',
         'quality_flags', 'market_status', 'market_source_status',
         'market_event_status', 'market_event_coverage',
     )
@@ -192,12 +197,53 @@ def _study_page(study, rows):
     )
     for row in study.get('outcomes', []):
         outcomes.append({key: row.get(key) for key in outcome_fields if key in row})
+    daily_judgments = []
+    for day_rec in study.get('daily_judgments') or []:
+        if not isinstance(day_rec, dict) or not day_rec.get('trade_date'):
+            continue
+        local_uids = {
+            item.get('evidence_id'): item.get('uid')
+            for item in day_rec.get('local', [])
+            if isinstance(item, dict) and item.get('evidence_id') and item.get('uid')
+        }
+        safe_ev = []
+        for ev in day_rec.get('evidence', []):
+            if not isinstance(ev, dict) or not ev.get('evidence_id'):
+                continue
+            safe_ev.append(dict(
+                evidence_id=ev['evidence_id'],
+                message_type=ev.get('message_type'),
+                segment=ev.get('segment'),
+                depth=ev.get('depth'),
+                thread_tag=ev.get('thread_tag'),
+                sentiment=ev.get('sentiment'),
+                price=ev.get('price'),
+                action=ev.get('action'),
+                action_time=ev.get('action_time'),
+                text=str(ev.get('text') or ''),
+                uid=ev.get('uid') or local_uids.get(ev['evidence_id']),
+            ))
+        daily_judgments.append(dict(
+            trade_date=day_rec.get('trade_date'),
+            status=day_rec.get('status'),
+            trigger_reasons=list(day_rec.get('trigger_reasons') or []),
+            gate=day_rec.get('gate'),
+            draft=day_rec.get('draft'),
+            review=day_rec.get('review'),
+            final=day_rec.get('final'),
+            tool_trace=list(day_rec.get('tool_trace') or []),
+            evidence=safe_ev,
+            tokens=int(day_rec.get('tokens') or 0),
+            http_calls=int(day_rec.get('http_calls') or 0),
+        ))
     output = dict(
         status=study.get('status', 'ready'),
         agent_status=study.get('agent_status'),
         agent_error=safe_error(study['agent_error']) if study.get('agent_error') else None,
         manifest=page_manifest, events=out_events,
         time_series=time_series, outcomes=outcomes,
+        daily_judgments=daily_judgments,
+        daily_agent_status=study.get('daily_agent_status'),
         pricing_note=study.get('pricing_note'), error_title=study.get('error_title'),
         error=safe_error(study['error']) if study.get('error') else None,
         market_warning=safe_error(study['market_warning']) if study.get('market_warning') else None,
@@ -280,7 +326,8 @@ def _summarize_with_markets(rows, markets, ts):
     data = list(summary(rows))
     for x in data:
         m = markets.get(x['day'], {})
-        x.update(ts_code=ts, close=m.get('close'), pct_chg=m.get('pct_chg'))
+        x.update(ts_code=ts, close=m.get('close'), pct_chg=m.get('pct_chg'),
+                 vol=m.get('vol'), amount=m.get('amount'), turnover_rate=m.get('turnover_rate'))
     return data
 
 
@@ -300,7 +347,7 @@ def _build_messages(rows):
 def build_report_payload(rows, *, market_data=None, study=None, markets=None, ts=None,
                          market_name=None, threads=None, data=None, authors=None,
                          folder=None, out=None, name=None, flags=None, logged=None,
-                         has_csv_files=True):
+                         has_csv_files=False):
     from sentiscope.providers.instruments import resolve
 
     rows = _sanitize_rows(rows)
@@ -427,21 +474,18 @@ def render(rows, out, folder, *, market_data=None, study=None):
     code = rows[0]['symbol'] if rows else (study or {}).get('manifest', {}).get('symbol')
     if not code:
         raise ValueError('报告缺少标的')
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
     markets, ts, market_name = _load_markets(code, folder=folder, market_data=market_data)
     data = _summarize_with_markets(rows, markets, ts)
-    table(out / 'summary.csv', data)
     authors = list(comparisons(rows))
-    if authors:
-        table(out / 'author_sensitivity.csv', authors)
-    table(out / 'daily_signals.csv', [dict(symbol=code, **d) for d in data
-                                      if d['scope'] == '全部' and d['day'] != '全期'])
+    daily_signals = [dict(symbol=code, **d) for d in data
+                     if d['scope'] == '全部' and d['day'] != '全期']
     acts = Counter((r.get('action', '待处理'), r.get('action_time', '无'))
                    for r in rows)
-    table(out / 'actions.csv', [dict(action=a, time=t, count=n)
-          for (a, t), n in acts.most_common()])
-    table(out / 'audit.csv', [{k: r.get(k) for k in _AUDIT_FIELDS} for r in rows])
+    actions_rows = [dict(action=a, time=t, count=n) for (a, t), n in acts.most_common()]
     messages = _build_messages(rows)
-    table(out / 'joint.csv', joint(dict(day=r['published_at'][:10], **r) for r in messages))
+    joint_rows = list(joint(dict(day=r['published_at'][:10], **r) for r in messages))
     payload = build_report_payload(
         rows,
         market_data=market_data,
@@ -452,8 +496,22 @@ def render(rows, out, folder, *, market_data=None, study=None):
         data=data,
         authors=authors,
         out=out,
+        has_csv_files=False,
     )
-    page = render_html(payload)
+    db_path = db_file(out)
+    save_report_bundle(
+        db_path,
+        payload=payload,
+        summary_rows=data,
+        daily_signals=daily_signals,
+        actions=actions_rows,
+        audit_rows=messages,
+        joint_rows=joint_rows,
+        author_rows=authors,
+        study=payload.get('study'),
+    )
+    db_payload = load_report_payload(db_path)
+    page = render_html(db_payload)
     path = out / 'index.html'
     with atomic_path(path) as temporary:
         temporary.write_text(page, encoding='utf8')

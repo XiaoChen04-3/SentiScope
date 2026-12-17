@@ -1,5 +1,5 @@
 """Build a reproducible, local RQ1 + RQ2 research snapshot."""
-import argparse,csv,hashlib,json,re,math
+import argparse,hashlib,json,re,math
 from datetime import datetime,timedelta
 from pathlib import Path
 from collections import Counter
@@ -10,16 +10,10 @@ import sentiscope.research.topics as topics
 import sentiscope.providers.market as prices
 from sentiscope.messages import CN,build,read,write,timestamp,digest,TAG,cn_day
 from sentiscope.research.metrics import group,summary,overall,windows
+from sentiscope.storage import db_file, save_research_table
 
-def csvfile(out,name,rows):
-    rows=list(rows)
-    if not rows:return
-    with (out/(name+'.csv')).open('w',encoding='utf-8-sig',newline='') as f:
-        writer=csv.DictWriter(f,fieldnames=list(rows[0]))
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({k:("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v)
-                             for k,v in row.items()})
+def table(out,name,rows):
+    save_research_table(db_file(out),name,list(rows))
 
 def screen(r):
     """Keep model output intact. Defer weak price evidence to review."""
@@ -98,7 +92,7 @@ def analyze(args):
     cutoff=datetime.fromisoformat(timestamp(args.cutoff))
     out=args.out
     out.mkdir(parents=True,exist_ok=False)
-    files=args.inputs or [*Path('stock_feed_data').glob('*/*.jsonl'),*Path('reply_data').glob('*.csv')]
+    files=args.inputs or [*Path('stock_feed_data').glob('*/*.db'),*Path('stock_feed_data').glob('*/*.jsonl'),*Path('reply_data').glob('*.db'),*Path('reply_data').glob('*.csv')]
     if not files:raise ValueError('没有输入文件')
     cache_path=Path('.work/flash_labels')
     tasks=build(files,out,cutoff.isoformat(timespec='microseconds'),args.clock,args.target)
@@ -117,26 +111,26 @@ def analyze(args):
     topics.assign(valid,vectors,args.threshold)
     heat,examples=features(valid,vectors)
     write(out/'labels.jsonl',tasks)
-    csvfile(out,'keywords',heat)
-    csvfile(out,'examples',examples)
-    csvfile(out,'overview',summary(tasks,['target']))
-    csvfile(out,'clusters',summary(valid,['target','cluster']))
+    table(out,'keywords',heat)
+    table(out,'examples',examples)
+    table(out,'overview',summary(tasks,['target']))
+    table(out,'clusters',summary(valid,['target','cluster']))
     for r in tasks:r['day']=cn_day(r['at']).isoformat()
-    csvfile(out,'by_day',summary(tasks,['target','day']))
+    table(out,'by_day',summary(tasks,['target','day']))
     if args.fetch_prices:
         targets=sorted({t['target'] for t in tasks})
         prices.download(targets,cn_day(min(t['day'] for t in tasks)),
                         cn_day(max(t['day'] for t in tasks)),Path('market_daily'))
-    csvfile(out,'daily_market',prices.join_daily(out,Path('market_daily'),cutoff))
-    csvfile(out,'timeline',(row for m in [5,15,60,1440] for row in windows(tasks,m,cutoff,False,args.clock)))
-    csvfile(out,'topic_timeline',(row for m in [5,60,1440] for row in windows(valid,m,cutoff,True,args.clock)))
-    csvfile(out,'emotion_intent',[dict(target=k[0],emotion=k[1],intent=k[2],n=len(v))
+    table(out,'daily_market',prices.join_daily(out,Path('market_daily'),cutoff))
+    table(out,'timeline',(row for m in [5,15,60,1440] for row in windows(tasks,m,cutoff,False,args.clock)))
+    table(out,'topic_timeline',(row for m in [5,60,1440] for row in windows(valid,m,cutoff,True,args.clock)))
+    table(out,'emotion_intent',[dict(target=k[0],emotion=k[1],intent=k[2],n=len(v))
         for k,v in group(valid,['target','emotion','intent']).items()])
     lookup={r['version']:r['url'] for r in read(out/'trace.jsonl')}
     fields='mid version target name at state stance screened review_flags short long unspecified emotion intent cluster topic quote input_chars model_clipped'.split()
     review=[dict(**{f:r.get(f) for f in fields},text=r['text'],url=lookup.get(r['version'])) for r in tasks]
-    csvfile(out,'audit',review)
-    csvfile(out,'review_100',[dict(**r,human_stance='',notes='') for r in
+    table(out,'audit',review)
+    table(out,'review_100',[dict(**r,human_stance='',notes='') for r in
             sorted(review,key=lambda x:digest(x['version']+x['target']))[:100]])
     from sentiscope.research.viewer import render
     metadata=dict(cutoff=cutoff.isoformat(),clock=args.clock,model=flash.MODEL,prompt=flash.VERSION,
