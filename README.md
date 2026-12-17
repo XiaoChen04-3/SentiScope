@@ -14,7 +14,7 @@
 - **三维独立标注与引文校验**：脱敏后独立识别**投资情绪**、**本人交易行为**与**价格预期**，非空判断须附带本人正文逐字引文，并通过 SQLite 幂等缓存复用于离线重算。
 - **交易日历窗口与行情对齐**：按北京时间左闭右开切分交易周期、盘前/盘中、半日与小时窗口，对接 Tushare 日线、交易日历、市场/行业基准及复权因子。
 - **确定性事件与受约束复核**：自动检测情绪与行情共现/背离等规则事件，支持 `--study-cutoff` 冻结时点（`asof`）、双盲 A/B 研究复核及独立后续观察收益账本。
-- **单文件离线报告与桌面端**：样式、SVG 图表与数据全部内联至 `index.html`，双击即可查看；提供 Windows 桌面工作台与免环境打包脚本。
+- **单文件离线报告与桌面端**：样式、SVG 图表与数据全部内联至 `index.html`，双击即可查看；提供 Windows 本地桌面工作台。
 
 ## 安装
 
@@ -25,7 +25,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[collection]"
 ```
 
-可选依赖组：`desktop`（Windows 桌面端与打包）、`research`（可选 BGE/ONNX 主题聚类）、`build`（锁定桌面依赖）。
+可选依赖组：`desktop`（Windows 本地桌面工作台）、`research`（可选 BGE/ONNX 主题聚类）。
 
 ## 快速开始
 
@@ -77,7 +77,6 @@ py -3.11 -m venv .venv
 - 样本持续性讨论裁决（`single` / `independent` / `debate`）：`python -m sentiscope.discussion <运行目录> --mode debate`
 - 独立跟踪 `asof` 事件后续观察收益（`T+1/5/10/20`）：`python -m sentiscope.analysis.outcomes --study <study目录> --market <行情json> --ledger <账本jsonl> --observed-at <时间>`
 - 脱敏历史审计 fixture 重放：`python -m sentiscope.analysis.study_replay --symbol <代码> --audit <audit.csv> --bars <bars.jsonl> --out <目录> --offline`
-- 打包 Windows 免环境压缩包：`python -m sentiscope.package_windows`
 
 ## 项目结构
 

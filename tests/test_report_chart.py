@@ -129,7 +129,6 @@ class ReportChartTests(unittest.TestCase):
         chart_file = root / 'sentiscope' / 'reporting' / 'chart.js'
         self.assertTrue(chart_file.exists())
         self.assertNotIn('innerHTML', chart_file.read_text('utf8'))
-        self.assertIn('chart.js', (root / 'sentiscope' / 'package_windows.py').read_text('utf8'))
         html = render_html(build_report_payload([_post(1, '2026-12-15')], study=_multi_cycle_study()))
         self.assertIn('SentiChartRender', html)
 
