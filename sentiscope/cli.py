@@ -86,7 +86,8 @@ def main():
         provider=provider, key=key, infer=not args.offline, online_name=not args.offline,
         label_source=(args.resume/'labels.jsonl') if args.resume else None,
         prices=study_market_policy, review=None,
-        study_mode='auto',study_cutoff=args.study_cutoff,offline=args.offline,notify=print)
+        study_mode='auto',news_token=os.environ.get('TUSHARE_TOKEN'),
+        study_cutoff=args.study_cutoff,offline=args.offline,notify=print)
     print('离线报告', report.resolve())
     if args.open_report:
         import webbrowser

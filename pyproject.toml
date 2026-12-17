@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "sentiscope"
 version = "0.1.0"
 requires-python = ">=3.11,<3.13"
-dependencies = ["requests>=2.31,<3"]
+dependencies = ["requests>=2.31,<3", "jsonschema>=4.21,<5"]
 
 [project.optional-dependencies]
 collection = ["playwright>=1.50,<2"]

@@ -9,11 +9,10 @@ from unittest.mock import Mock, patch
 
 from sentiscope.analysis.daily_agents import (
     DailyEvidenceRetriever,
-    build_daily_packet,
     run_daily_judgments,
-    should_review,
-    validate_stage_output,
+    _validate,
 )
+from sentiscope.analysis.pricing import schema
 from sentiscope.analysis.events import join_market
 from sentiscope.analysis.sentiment import annotate, connect, label_hash, payload, post, uid, validated_label_pairs
 from sentiscope.analysis.study import build_study
@@ -255,7 +254,7 @@ class DailyUpgradeTests(unittest.TestCase):
         res = ret.execute('fetch_segment_messages', {'segment': 'half_am', 'sort': 'likes'})
         self.assertTrue(res['like_asof_blocked'])
 
-    def test_daily_three_stage_multi_agent_and_offline_cache_and_report_roundtrip(self):
+    def test_daily_parallel_pricing_and_offline_cache_and_report_roundtrip(self):
         rows = [
             _msg('p1', 'post', '2026-12-11T10:00:00+08:00', sentiment='积极', text='早盘看好券商保险'),
             _msg('p2', 'post', '2026-12-11T10:30:00+08:00', sentiment='积极', text='主力资金流入'),
@@ -297,76 +296,56 @@ class DailyUpgradeTests(unittest.TestCase):
             events=[],
         )
 
-        # Agent 1 (query -> final), Gate Agent (needs_review=True), Agent 2 (query -> final blind review), Agent 3 (final arbiter)
-        responses = [
-            json.dumps(dict(action='query', tool='fetch_divergent_replies',
-                            args=dict(direction='counter_post', limit=3), why='核查评论区反水')),
-            json.dumps(dict(action='final', result=dict(
-                trade_date='2026-12-11', regime='情绪与走势共振',
-                summary='主帖看多但评论区明显反向，日线回落。',
-                intraday_rhythm='上午讨论集中，下午转为少量乐观主帖。',
-                propagation_insight='主帖与楼内评论分歧巨大，高赞评论偏空。',
-                trend_context='5日累计小涨后当日回调，属于震荡整理。',
-                confidence='medium', metric_ids=['M001', 'M002', 'M005', 'M008'],
-                evidence_ids=['Q001'], caveats='单一热帖集中度较高。'))),
-            json.dumps(dict(trade_date='2026-12-11', needs_review=True,
-                            reasons=['评论区反水显著且热帖集中度高'],
-                            review_focus='核查最热讨论楼评论区是否普遍反驳楼主')),
-            json.dumps(dict(action='query', tool='fetch_hot_threads',
-                            args=dict(limit=1, replies_per_thread=3), why='独立核实热帖结构')),
-            json.dumps(dict(action='final', result=dict(
-                trade_date='2026-12-11', concern='reply_reversal',
-                blind_regime='价跌情暖背离',
-                counter_thesis='主帖全为乐观，但评论区全口径呈负向且集中在单帖，不应判为共振。',
-                verification_note='核查最热讨论楼发现评论区高赞一致反驳楼主。',
-                metric_ids=['M001', 'M004', 'M005', 'M016'], evidence_ids=['Q001']))),
-            json.dumps(dict(
-                verdict_action='revise_regime', trade_date='2026-12-11',
-                regime='热帖或大号局部驱动',
-                summary='主帖乐观但高赞评论集中反驳且集中在单一讨论楼，整体呈价跌分歧状态。',
-                intraday_rhythm='上午盘讨论密集且评论反转，下午主帖寥寥。',
-                propagation_insight='评论区反水显著且热帖集中度高，局部博弈主导全天读数。',
-                trend_context='在5日偏强背景下当日回落，市场对后市存在分歧。',
-                reconciliation_note='采纳独立审查员对单帖集中与评论反水的反证，将初稿共振修正为局部驱动。',
-                confidence='medium', metric_ids=['M001', 'M002', 'M005', 'M008', 'M016'],
-                evidence_ids=['Q001'], caveats='样本集中在单一主帖楼内，需防局部代表性偏差。')),
-        ]
-        captured_messages = []
-        def fake_post(url, *, json, **kwargs):
-            captured_messages.append(json['messages'])
-            resp = Mock(status_code=200)
-            resp.json.return_value = {
-                'choices': [{'message': {'content': responses.pop(0)}}],
-                'usage': {'total_tokens': 50},
-            }
-            return resp
+        from threading import Barrier
+        barrier = Barrier(2, timeout=5)
+        calls = []
 
-        cache_dir = self.root / 'daily_cache'
+        def complete(key, prompt, payload, **kwargs):
+            kwargs['before_request']()
+            data = json.loads(payload)
+            calls.append(data)
+            day = '2026-12-11'
+            if 'articles' in data:
+                barrier.wait()
+                self.assertNotIn('cycle', data)
+                result = dict(judgment='conflicts', explanation='不支持发布前的下跌。', news_ids=['N001'])
+            elif 'local' in data:
+                result = dict(judgment='possible_underpricing', explanation='下跌与信息不符。',
+                              falsifier='基本面恶化。', follow_up='跟踪后续超额表现。')
+            elif 'evidence' in data:
+                result = dict(judgment='possible_underpricing', explanation='发言分歧。',
+                              counterargument='集中于单帖。', metric_ids=['M001'], evidence_ids=['Q001'])
+            elif '只用本地' in prompt:
+                barrier.wait()
+                return json.dumps(dict(action='query', tool='fetch_divergent_replies',
+                                       args=dict(direction='counter_post', limit=3), why='检查分歧')), {}
+            else:
+                result = dict(regime='热帖或大号局部驱动', summary='热帖影响大。', needs_research=True,
+                              reason='讨论与跌幅背离。', metric_ids=['M001'])
+            return json.dumps(dict(result, trade_date=day)), {'total_tokens': 20}
+
+        search = Mock(return_value=dict(status='matched', items=[
+            dict(news_id='N001', published_at='2026-12-11T11:00:00+08:00',
+                 title='公司披露业绩', excerpt='经营情况', source='测试', url='')]))
         db_path = self.root / 'study.db'
-        with patch('sentiscope.providers.opencode.requests.post', side_effect=fake_post):
-            res = run_daily_judgments(study, rows, provider=Provider(GO, 'm1'), key='secret-key',
-                                      offline=False, agent_mode='auto', db_path=db_path, cache=cache_dir)
-        self.assertEqual(res['status'], 'complete')
-        self.assertEqual(res['http_calls'], 6)
+        options = dict(provider=Provider(GO, 'm1'), db_path=db_path, cache=self.root / 'daily_cache',
+                       news_search=search)
+        with patch('sentiscope.providers.opencode.complete', side_effect=complete):
+            res = run_daily_judgments(study, rows, key='secret-key', **options)
         day0 = res['days'][0]
-        self.assertEqual(day0['status'], 'arbitrated')
-        self.assertTrue(day0['gate']['needs_review'])
-        self.assertEqual(day0['final']['regime'], '热帖或大号局部驱动')
-        self.assertEqual(day0['final']['verdict_action'], 'revise_regime')
-        self.assertEqual(len(day0['tool_trace']), 2)
-        # Verify PII in replies was redacted and Agent 2 never saw Agent 1 draft!
-        joined_prompts = json.dumps(captured_messages, ensure_ascii=False)
-        self.assertNotIn('13800138000', joined_prompts)
-        self.assertNotIn('secret-key', joined_prompts)
-        self.assertNotIn('主帖看多但评论区明显反向', json.dumps(captured_messages[3], ensure_ascii=False))
-
-        # Offline replay must hit SQLite / file cache with 0 HTTP calls
-        with patch('sentiscope.providers.opencode.requests.post', side_effect=AssertionError('no network')):
-            res_off = run_daily_judgments(study, rows, provider=Provider(GO, 'm1'), key=None,
-                                          offline=True, agent_mode='auto', db_path=db_path, cache=cache_dir)
+        self.assertEqual(res['http_calls'], 5)
+        self.assertEqual(day0['status'], 'researched')
+        self.assertEqual(day0['pricing']['judgment'], 'possible_underpricing')
+        self.assertNotIn('13800138000', json.dumps(calls, ensure_ascii=False))
+        self.assertNotIn('evidence', calls[0])
+        self.assertNotIn('rule_events', calls[0])
+        search.assert_called_once()
+        with patch('sentiscope.providers.opencode.complete', side_effect=AssertionError('no network')):
+            res_off = run_daily_judgments(study, rows, offline=True, **options)
         self.assertEqual(res_off['http_calls'], 0)
-        self.assertEqual(res_off['days'][0]['status'], 'arbitrated')
-        self.assertEqual(res_off['days'][0]['final']['regime'], '热帖或大号局部驱动')
+        self.assertEqual(res_off['days'][0]['status'], 'researched')
+        self.assertEqual(res_off['days'][0]['evidence'], day0['evidence'])
+        search.assert_called_once()
 
         # Report payload & SQLite round-trip
         study_for_report = dict(study, status='ready', agent_status='facts_only',
@@ -375,7 +354,7 @@ class DailyUpgradeTests(unittest.TestCase):
         payload_obj = build_report_payload(rows, study=study_for_report)
         self.assertEqual(len(payload_obj['study']['daily_judgments']), 1)
         html = render_html(payload_obj)
-        self.assertIn('逐日多 Agent 情绪与走势研判', html)
+        self.assertIn('日度总结与错误定价识别', html)
         self.assertIn("filters: { scope: 'all'", html)
         self.assertNotIn('含评论 S_all', html)
         self.assertNotIn("['S_all', '含评论']", html)
@@ -392,19 +371,13 @@ class DailyUpgradeTests(unittest.TestCase):
             trade_date='2026-12-16',
             regime='价跌情暖背离',
             summary='发帖情绪偏暖，自述加仓B=1.0，但价格小幅回落。',
-            intraday_rhythm='早盘温和，下午转弱。',
-            propagation_insight='无回复样本，仅主帖统计。',
-            trend_context='短期两连阴，处于区间下沿。',
-            confidence='medium',
-            metric_ids=['M001'],
-            evidence_ids=['Q001'],
-            caveats='样本偏少。',
-        )
-        self.assertEqual(validate_stage_output(base_draft, packet, ['Q001'], stage='draft')['regime'], '价跌情暖背离')
+            reason='新闻需要核查', needs_research=True, metric_ids=['M001'])
+        contract = schema('summary', packet['trade_date'], ['M001'])
+        self.assertEqual(_validate(base_draft, contract)['regime'], '价跌情暖背离')
         for bad_text in ('建议买入该标的', '目标价50元', '可以抄底进场', 'https://evil.test'):
             bad = dict(base_draft, summary=bad_text)
             with self.assertRaises(ValueError):
-                validate_stage_output(bad, packet, ['Q001'], stage='draft')
+                _validate(bad, contract)
 
     def test_workbench_and_cli_skip_crawler_when_sqlite_has_data(self):
         from sentiscope import cli, workbench as w
@@ -467,7 +440,20 @@ class DailyUpgradeTests(unittest.TestCase):
         finally:
             os.chdir(prev_cwd)
 
-    def test_gate_agent_can_skip_review_and_kline_crawls_daily_volume(self):
+    def test_daily_failure_keeps_stage_and_invalid_field_without_raw_response(self):
+        cycle = dict(kind='cycle', trade_date='2026-12-11', total=1, scored=1, S=1,
+                     start='2026-12-10T15:00:00+08:00', end='2026-12-11T15:00:00+08:00')
+        study = dict(manifest=dict(symbol='SH601318', snapshot_id='bad'), windows=[cycle])
+        bad = json.dumps(dict(trade_date='private-invalid-date'))
+        with patch('sentiscope.providers.opencode.complete_messages', return_value=(bad, {})):
+            result = run_daily_judgments(study, [], provider=Provider(GO, 'm1'), key='test',
+                                         cache=self.root / 'fail')
+        day = result['days'][0]
+        self.assertEqual(day['status'], 'validation_failed')
+        self.assertIn('trade_date', day['stages']['summary']['reason'])
+        self.assertNotIn('private-invalid-date', json.dumps(day))
+
+    def test_daily_summary_can_skip_research_and_kline_crawls_daily_volume(self):
         from sentiscope.collection.feed import collect_xueqiu_kline, parse_xueqiu_kline
         from sentiscope.storage import load_market_bars_cache
 
@@ -507,16 +493,8 @@ class DailyUpgradeTests(unittest.TestCase):
         study = dict(manifest=dict(symbol='SH601318', mode='review', snapshot_id='snap-gate',
                                    config=dict(daily_agent_days=2, daily_http_budget=10)),
                      windows=windows, events=[])
-        gate_no_review = [
-            json.dumps(dict(action='final', result=dict(
-                trade_date='2026-12-11', regime='情绪与走势共振',
-                summary='量价温和共振。', intraday_rhythm='平稳。',
-                propagation_insight='无回复样本。', trend_context='小幅走强。',
-                confidence='medium', metric_ids=['M001', 'M008', 'M018'],
-                evidence_ids=['Q001'], caveats='样本较少。'))),
-            json.dumps(dict(trade_date='2026-12-11', needs_review=False,
-                            reasons=[], review_focus='')),
-        ]
+        gate_no_review = [json.dumps(dict(trade_date='2026-12-11', regime='量价温和',
+            summary='量价温和。', needs_research=False, reason='样本少。', metric_ids=['M001']))]
         def fake_post(url, *, json, **kwargs):
             resp = Mock(status_code=200)
             resp.json.return_value = {'choices': [{'message': {'content': gate_no_review.pop(0)}}], 'usage': {'total_tokens': 20}}
@@ -524,9 +502,9 @@ class DailyUpgradeTests(unittest.TestCase):
         with patch('sentiscope.providers.opencode.requests.post', side_effect=fake_post):
             res = run_daily_judgments(study, rows, provider=Provider(GO, 'm1'), key='secret',
                                       offline=False, agent_mode='auto', cache=self.root / 'gc')
-        self.assertEqual(res['http_calls'], 2)
-        self.assertEqual(res['days'][0]['status'], 'confirmed_single')
-        self.assertFalse(res['days'][0]['gate']['needs_review'])
+        self.assertEqual(res['http_calls'], 1)
+        self.assertEqual(res['days'][0]['status'], 'summary_only')
+        self.assertFalse(res['days'][0]['final']['needs_research'])
 
         payload_obj = build_report_payload(rows, market_data=dict(
             ts_code='601318.SH', bars=cached_bars, history=[],

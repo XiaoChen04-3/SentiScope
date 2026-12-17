@@ -31,7 +31,7 @@ def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
                    infer=True, online_name=True, resume=False, prices=None,
                    review=None, notify=lambda message: None, label_source=None,
                    study_mode='off', study_cutoff=None, study_config=None,
-                   offline=False):
+                   offline=False, news_token=None):
     """Run the common stages with entry-point-specific market and review policies."""
     out, db_path, market = Path(out), Path(db_path), Path(market)
     if not rows or any(r['symbol'] != code for r in rows):
@@ -99,43 +99,31 @@ def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
         try:
             from sentiscope.analysis.study import build_study
             result=build_study(data,market_data,out=out,config=study_config,
-                mode='asof' if study_cutoff is not None else 'review',cutoff=study_cutoff)
+                mode='asof' if study_cutoff is not None else 'review',cutoff=study_cutoff,
+                rule_events=False)
             report_market=result.get('market',market_data)
             report_rows=result.get('rows',report_rows)
-            agent_status=('facts_only' if study_mode in ('facts','auto') else
-                          'agents_not_available_until_t06')
             study_view=dict(manifest=result['manifest'],windows=result['windows'],
                 events=result['events'],evidence=result['evidence'],local=result['local'],status='ready',
-                agent_status=agent_status)
+                agent_status='facts_only')
             if result['manifest'].get('market_status')!='ok':
                 study_view['pricing_note']='整体行情覆盖存在缺口；事件资格按各交易日数据判定'
             if study_mode in ('single','auto','independent'):
                 try:
-                    from sentiscope.analysis.study_agents import run_study
-                    agent_result=run_study(result,provider=provider,key=key,offline=offline,
-                        agent_mode=study_mode,budget=(study_config or {}).get('http_budget')
-                            if isinstance(study_config,dict) else getattr(study_config,'http_budget',None),
-                        notify=notify)
-                    study_view['agent_status']=agent_result['status']
-                    study_view['agents']=agent_result['agents']
-                    study_view['http_calls']=agent_result['http_calls']
-                    study_view['manifest']['http_calls']=agent_result['http_calls']
-                    study_view['manifest']['agent_status']=agent_result['status']
-                except Exception as exc:
-                    study_view['agent_status']='facts_only_model_error'
-                    study_view['agent_error']=safe_error(exc,(key,))
-                try:
                     from sentiscope.analysis.daily_agents import run_daily_judgments
-                    daily_result=run_daily_judgments(result,data,provider=provider,key=key,
-                        offline=offline,agent_mode=study_mode,
-                        db_path=None if str(db_path)==':memory:' else db_path,
-                        notify=notify)
-                    study_view['daily_agent_status']=daily_result['status']
-                    study_view['daily_judgments']=daily_result['days']
-                    study_view['daily_http_calls']=daily_result['http_calls']
+                    from sentiscope.analysis.pricing import publish
+                    from sentiscope.providers.news import NewsSearch
+                    daily = run_daily_judgments(
+                        result, report_rows, provider=provider, key=key, offline=offline,
+                        agent_mode=study_mode, name=name, news_search=NewsSearch(news_token),
+                        db_path=None if str(db_path)==':memory:' else db_path, notify=notify)
+                    study_view.update(daily_judgments=daily['days'], daily_agent_status=daily['status'],
+                                      agent_status=daily['status'], http_calls=daily['http_calls'])
+                    study_view['events'] = publish(result, daily)
                 except Exception as exc:
-                    study_view['daily_agent_status']='facts_only_model_error'
-                    study_view['daily_agent_error']=safe_error(exc,(key,))
+                    study_view.update(agent_status='facts_only_model_error',
+                                      daily_agent_status='facts_only_model_error',
+                                      agent_error=safe_error(exc, (key, news_token)))
             if market_error:
                 study_view['market_warning']=market_error
         except Exception as exc:

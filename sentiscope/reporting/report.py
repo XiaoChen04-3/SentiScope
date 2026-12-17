@@ -49,7 +49,7 @@ def _study_page(study, rows):
         return None
     manifest = study.get('manifest') or {}
     manifest_fields = (
-        'schema_version', 'symbol', 'market_type', 'ts_code', 'is_proxy', 'mode',
+        'schema_version', 'research_path', 'symbol', 'market_type', 'ts_code', 'is_proxy', 'mode',
         'decision_at', 'latest_complete_trade_date', 'coverage', 'calendar_source',
         'market_status', 'market_issues', 'market_source_status', 'market_coverage',
         'sources', 'granularity', 'window_count', 'event_count', 'selected_events',
@@ -163,7 +163,7 @@ def _study_page(study, rows):
         for role, record in agents.get(event_id, {}).items():
             safe_record = {
                 key: record.get(key) for key in
-                ('status', 'tokens', 'model', 'input_chars', 'error', 'reason') if key in record
+                ('status', 'tokens', 'model', 'input_chars', 'tools', 'error', 'reason') if key in record
             }
             finding = record.get('finding')
             if isinstance(finding, dict):
@@ -226,6 +226,10 @@ def _study_page(study, rows):
         daily_judgments.append(dict(
             trade_date=day_rec.get('trade_date'),
             status=day_rec.get('status'),
+            stages=day_rec.get('stages', {}),
+            prices=day_rec.get('prices'), pricing=day_rec.get('pricing'),
+            local_analysis=day_rec.get('local_analysis'), news_analysis=day_rec.get('news_analysis'),
+            news_sources=day_rec.get('news_sources'),
             trigger_reasons=list(day_rec.get('trigger_reasons') or []),
             gate=day_rec.get('gate'),
             draft=day_rec.get('draft'),
@@ -249,7 +253,8 @@ def _study_page(study, rows):
         market_warning=safe_error(study['market_warning']) if study.get('market_warning') else None,
     )
     if not out_events and output['status'] == 'ready':
-        output['empty_reason'] = '该窗口未发现满足条件的事件'
+        output['empty_reason'] = ('该窗口没有可展示的日度研判' if manifest.get('research_path') == 'pricing'
+                                  else '该窗口未发现满足条件的事件')
     return output
 
 

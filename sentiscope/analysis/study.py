@@ -194,7 +194,7 @@ def _available_market(market,cutoff):
 
 
 def build_study(rows,market,*,out,config=DEFAULT_CONFIG,mode='review',cutoff=None,
-                coverage=None,fixture_segments=False):
+                coverage=None,fixture_segments=False,rule_events=True):
     """Build deterministic windows/events and atomically publish a study subfolder."""
     rows=list(rows)
     config=config or DEFAULT_CONFIG
@@ -248,7 +248,7 @@ def build_study(rows,market,*,out,config=DEFAULT_CONFIG,mode='review',cutoff=Non
             window['decision_at']=cutoff.isoformat(timespec='seconds')
     aggregate_rows=[aggregate(window,rows,config=config,cutoff=cutoff) for window in raw_windows]
     all_windows=join_market(aggregate_rows,market,config=config)
-    events=detect_events(all_windows,config=config)
+    events=detect_events(all_windows,config=config) if rule_events else []
     evidence,local=_evidence(all_windows,events,rows)
     windows=all_windows
     if mode=='fixture' and not fixture_segments:
@@ -288,6 +288,8 @@ def build_study(rows,market,*,out,config=DEFAULT_CONFIG,mode='review',cutoff=Non
         intraday=list(market.get('intraday',[])),optional=optional_rows)
     hash_payload=dict(rows=rows,market=market_identity,config=config.as_dict(),mode=mode,
         cutoff=cutoff.isoformat() if hasattr(cutoff,'isoformat') else cutoff)
+    if not rule_events:
+        hash_payload['research_path'] = 'pricing'
     input_hash=hashlib.sha256(json.dumps(hash_payload,ensure_ascii=False,
         sort_keys=True,separators=(',',':'),default=str,allow_nan=False).encode('utf8')).hexdigest()
     snapshot_id=hashlib.sha256(json.dumps(dict(input_hash=input_hash,
@@ -301,7 +303,7 @@ def build_study(rows,market,*,out,config=DEFAULT_CONFIG,mode='review',cutoff=Non
         and row.get('coverage_status') not in ('partial','gap')
         and row.get('pct_chg') is not None]
     latest_complete_trade_date=max(complete_cycles,default=None)
-    manifest=dict(schema_version='study-1',symbol=symbol,market_type=market.get('market'),
+    manifest=dict(schema_version='study-1',research_path='rules' if rule_events else 'pricing',symbol=symbol,market_type=market.get('market'),
         ts_code=market.get('ts_code'),is_proxy=bool(symbol.startswith('BK')),mode=mode,
         decision_at=cutoff.isoformat(timespec='seconds') if isinstance(cutoff,datetime) else None,
         latest_complete_trade_date=latest_complete_trade_date,

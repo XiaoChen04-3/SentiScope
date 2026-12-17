@@ -632,8 +632,8 @@
       for (const cellText of [
         itemAriaLabel(item, isSessions ? 'sessions' : state.grain),
         String(item.total ?? 0),
-        fmtNum(item[metricKey]),
-        String(item[nKey] ?? 0),
+        fmtNum(getVal(item, metricKey)),
+        String(getCount(item, metricKey)),
         fmtPrice(item.close),
         fmtPct(item.pct_chg),
       ]) {

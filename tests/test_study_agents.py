@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from sentiscope.analysis.study import StudyConfig
 from sentiscope.analysis.study_agents import (
-    A_PROMPT, B_PROMPT, PacketTooLarge, make_packet, run_study,
+    A_PROMPT, B_PROMPT, _system_prompt, _view, PacketTooLarge, make_packet, run_study,
     validate_finding,
 )
 from sentiscope.providers.opencode import complete
@@ -51,7 +51,7 @@ def answer(role='A', event_id='evt_sample'):
     if role == 'A':
         return dict(event_id=event_id,
             hypothesis='情绪与同期上涨共现，但时间顺序仍需核实',
-            metric_ids=['M001','M004'],evidence_ids=['Q001'],
+            metric_ids=['M001','M004'],evidence_ids=[],
             alternative='市场整体变化也可能解释这一现象',missing=['industry'],
             control='比较市场表现相近的其他交易周期',
             falsifier='加入行业基准后该关联消失')
@@ -67,15 +67,18 @@ class StudyAgents(unittest.TestCase):
                     '"alternative"','"missing"','"control"','"falsifier"')
         required_b=('"event_id"','"concern"','"counter"','"metric_ids"',
                     '"evidence_ids"','"check"')
+        study = sample_study()
+        packet = _view(make_packet(study['events'][0], study['windows'], study['evidence']))
+        prompt_a, prompt_b = (_system_prompt(packet, stage) for stage in ('A', 'B'))
         for field in required_a:
-            self.assertIn(field,A_PROMPT)
+            self.assertIn(field,prompt_a)
         for field in required_b:
-            self.assertIn(field,B_PROMPT)
-        for prompt in (A_PROMPT,B_PROMPT):
+            self.assertIn(field,prompt_b)
+        for prompt in (prompt_a, prompt_b):
             self.assertIn('additionalProperties',prompt)
-            self.assertIn('示例',prompt)
-        self.assertIn('none_found',B_PROMPT)
-        self.assertIn('industry',A_PROMPT)
+            self.assertIn('comments', prompt)
+        self.assertIn('none_found',prompt_b)
+        self.assertIn('industry',prompt_a)
 
     def test_packet_is_whitelisted_limited_and_redacts_untrusted_excerpt(self):
         study=sample_study()
@@ -137,6 +140,42 @@ class StudyAgents(unittest.TestCase):
         self.assertTrue({'M009','M004'}<=ids)
         finding=answer('A') | {'metric_ids':['M009','M004']}
         self.assertEqual(validate_finding(finding,packet,stage='A'),finding)
+
+    def test_event_fetches_only_requested_material_and_replays_cache(self):
+        study = sample_study()
+        responses = [dict(action='query', tools=['comments']), dict(answer(), evidence_ids=['Q001'])]
+        captured = []
+
+        def post(url, *, json, **kwargs):
+            captured.append(json['messages'][1]['content'])
+            response = Mock(status_code=200)
+            response.json.return_value = {'choices': [{'message': {'content': jsonlib(responses.pop(0))}}]}
+            return response
+
+        with tempfile.TemporaryDirectory() as folder, patch(
+                'sentiscope.providers.opencode.requests.post', side_effect=post):
+            kwargs = dict(provider=Provider(GO, 'm1'), agent_mode='single', cache=Path(folder))
+            result = run_study(study, key='test', offline=False, **kwargs)
+            replay = run_study(study, key=None, offline=True, **kwargs)
+        self.assertEqual(result['http_calls'], 2)
+        self.assertEqual(replay['agents']['evt_sample']['researcher']['status'], 'cached')
+        self.assertEqual(json.loads(captured[0])['evidence'], [])
+        self.assertNotIn(study['evidence'][0]['text'], captured[0])
+        second = json.loads(captured[1])
+        self.assertEqual(second['evidence'][0]['evidence_id'], 'Q001')
+        self.assertEqual(second['prior_cycles'], [])
+        self.assertEqual(second['subwindows'], [])
+
+    def test_no_unseen_citations_and_fix_repeated_ids(self):
+        bad = json.dumps(dict(answer(), evidence_ids=['Q001']))
+        good = json.dumps(dict(answer(), metric_ids=['M001', 'M004', 'M001']))
+        with tempfile.TemporaryDirectory() as folder, patch(
+                'sentiscope.providers.opencode.complete', side_effect=[(bad, {}), (good, {})]) as call:
+            result = run_study(sample_study(), provider=Provider(GO, 'm1'), key='test',
+                               offline=False, agent_mode='single', cache=Path(folder))
+        self.assertEqual(call.call_count, 2)
+        self.assertIn('evidence_ids', call.call_args.args[1])
+        self.assertEqual(result['agents']['evt_sample']['researcher']['finding'], answer())
 
     def test_no_reviewable_event_causes_zero_requests(self):
         study=sample_study(eligibility='describe')

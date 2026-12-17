@@ -195,6 +195,8 @@ def _reconstruct_study(source: Path, symbol: str, old_study):
         local=local_flat,
         agents=agents_map,
         outcomes=old_study.get('outcomes', []),
+        daily_judgments=old_study.get('daily_judgments', []),
+        daily_agent_status=old_study.get('daily_agent_status'),
         pricing_note=pricing_note,
         error_title=old_study.get('error_title'),
         error=old_study.get('error'),

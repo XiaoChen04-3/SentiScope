@@ -259,7 +259,7 @@
     for (const w of windows) {
       if (w.window_id) windowMap.set(w.window_id, w);
     }
-    const rawEvents = Array.isArray(study.events) ? study.events.slice() : [];
+    const rawEvents = Array.isArray(study.events) ? study.events.filter(e => !e.rules?.includes('pricing')) : [];
     rawEvents.sort(eventSortKey);
     const eventMap = new Map();
     for (const e of rawEvents) {
@@ -685,9 +685,9 @@
       const dj = activeWindow.trade_date ? idx.dailyMap.get(activeWindow.trade_date) : null;
       if (dj?.final) {
         const qBox = add(panel, 'div', '', 'question');
-        add(qBox, 'b', `每日多 Agent 研判 · ${dj.final.regime || '综合判断'}`);
+        add(qBox, 'b', `日度总结与错误定价识别 · ${dj.final.regime || '综合判断'}`);
         add(qBox, 'span', dj.final.summary || '');
-        const djBtn = button(panel, '查看多 Agent 研判详情　→', () => openDailyJudgmentDrawer(dj.trade_date, djBtn), 'link');
+        const djBtn = button(panel, '查看定价核查详情　→', () => openDailyJudgmentDrawer(dj.trade_date, djBtn), 'link');
         djBtn.style.marginBottom = '8px';
       } else {
         const qBox = add(panel, 'div', '', 'question');
@@ -920,6 +920,14 @@
   }
 
   const DAILY_STAGE_LABELS = {
+    complete: '完成', cached: '复用缓存', flagged: '待深查', researched: '已核查',
+    missing_price: '缺少当日行情', summary_only: '无需深查', incomplete: '证据链不完整',
+    no_matches: '窗口内未检索到相关新闻', unavailable: '新闻服务不可用',
+    no_point_in_time_archive: '缺少当时可见的新闻存档',
+    possible_underpricing: '可能低估', possible_overpricing: '可能高估',
+    explained: '存在合理解释', insufficient: '证据不足',
+    explains: '新闻可解释走势', conflicts: '新闻与走势不符', matched: '已检索',
+
     arbitrated: '三阶段裁决',
     review_confirmed: '盲审确认',
     confirmed_single: '单Agent通过',
@@ -946,13 +954,13 @@
     panel.replaceChildren();
     const head = add(panel, 'div', '', 'row');
     const titleWrap = add(head, 'div', '', 'flex');
-    add(titleWrap, 'h2', '逐日多 Agent 情绪与走势研判');
+    add(titleWrap, 'h2', '日度总结与错误定价识别');
     add(titleWrap, 'span', `${idx.dailyJudgments.length} 个交易日`, 'tag');
 
     const wrap = add(panel, 'div', '', 'table');
     const tbl = add(wrap, 'table', '');
     const hrow = add(add(tbl, 'thead', ''), 'tr', '');
-    for (const h of ['交易日', '收盘 / 涨跌', '成交量 / 量比', '净情绪 S', '判定形态', '多 Agent 链路', '操作']) {
+    for (const h of ['交易日', '收盘 / 涨跌', '成交量 / 量比', '净情绪 S', '日度摘要', '定价核查', '操作']) {
       add(hrow, 'th', h);
     }
     const tbody = add(tbl, 'tbody', '');
@@ -986,7 +994,8 @@
       const sVal = winSentiment(cyc);
       add(add(tr, 'td', ''), 'span', fmt(sVal), tone(sVal));
       add(add(tr, 'td', ''), 'b', dj.final?.regime || dj.draft?.regime || '—');
-      add(add(tr, 'td', ''), 'span', DAILY_STAGE_LABELS[dj.status] || dj.status || '—',
+      const result = dj.pricing?.judgment || dj.status;
+      add(add(tr, 'td', ''), 'span', DAILY_STAGE_LABELS[result] || result || '—',
         dj.status === 'arbitrated' ? 'badge tag' : 'badge');
       const actTd = add(tr, 'td', '');
       const detBtn = button(actTd, '研判详情 ›', e => {
@@ -1014,7 +1023,8 @@
 
     renderChartPanelSkeleton(chartPanel);
     renderFocusPanel(focusPanel);
-    renderEventsTable(listPanel);
+    if (current.study?.manifest?.research_path === 'pricing') listPanel.remove();
+    else renderEventsTable(listPanel);
   }
 
   function segmentLabel(w) {
@@ -1821,13 +1831,73 @@
     }, trigger);
   }
 
+  function renderPricing(body, dj) {
+    const p = dj.prices;
+    const pp = value => Number.isFinite(value) ? value.toFixed(2) + ' 个百分点' : '—';
+    add(body, 'h4', '当日表现与基准比较');
+    add(body, 'p', '标的 ' + fmtPct(p.pct_chg) + ' · 市场 ' + fmtPct(p.market_pct)
+      + ' · 相对市场 ' + pp(p.excess_market_pp) + ' · 相对行业 ' + pp(p.excess_industry_pp));
+    add(body, 'p', '超额涨跌幅用于描述相对表现，无法据此推算公允价值。', 'sub');
+    if (dj.final) {
+      add(body, 'h4', dj.final.needs_research ? '值得进一步研究' : '本日无需深查');
+      add(body, 'p', dj.final.reason);
+      const event = current.study.events?.find(e => e.trade_date === dj.trade_date && e.rules?.includes('pricing'));
+      if (event) {
+        for (const outcome of (current.study.outcomes || []).filter(o => o.event_id === event.event_id)) {
+          add(body, 'p', outcome.horizon + ' 个交易日 · ' + (outcome.status || '待观察')
+            + ' · 超额收益 ' + fmtPct(outcome.excess_return == null ? null : outcome.excess_return * 100));
+        }
+      }
+    }
+    for (const [title, row] of [['本地分析', dj.local_analysis], ['新闻核查', dj.news_analysis],
+                                ['综合判断', dj.pricing]]) {
+      if (!row) continue;
+      add(body, 'h4', title + ' · ' + (DAILY_STAGE_LABELS[row.judgment] || row.judgment));
+      add(body, 'p', row.explanation);
+      if (row.counterargument) add(body, 'p', '反证 · ' + row.counterargument);
+      if (row.falsifier) add(body, 'p', '证伪条件 · ' + row.falsifier);
+      if (row.follow_up) add(body, 'p', '后续验证 · ' + row.follow_up);
+      const ids = [...(row.metric_ids || []), ...(row.evidence_ids || []), ...(row.news_ids || [])];
+      if (ids.length) add(body, 'small', '引用 ' + ids.join(' / '));
+    }
+    if (dj.status === 'incomplete') add(body, 'p', '核查未完成，保留已有材料，暂不判断高估或低估。');
+    const sources = dj.news_sources;
+    if (!sources) return;
+    add(body, 'h4', '新闻材料 · 北京时间');
+    add(body, 'p', sources.start + ' 至 ' + sources.end + '（不含结束时刻）', 'sub');
+    add(body, 'small', '检索仅覆盖可获取的来源，标题不能代替全文。');
+    const names = {eastmoney: '东方财富', sina: '新浪财经', tushare: '财联社快讯'};
+    const statuses = {recent_search: '近期检索', unavailable: '未获取', wire: '区间检索',
+      limited: '条数受限', permission_denied: '缺少权限', rate_limited: '请求限流'};
+    for (const [id, status] of Object.entries(sources.sources || {})) {
+      add(body, 'small', (names[id] || id) + ' · ' + (statuses[status] || status));
+    }
+    for (const item of sources.items || []) {
+      const box = add(body, 'div', '', 'quote');
+      add(box, 'small', [item.news_id, item.published_at, item.source].join(' · '));
+      const url = item.url || '';
+      if (/^https:\/\/(?:finance\.eastmoney\.com|[a-z0-9.-]+\.sina(?:\.com)?\.cn)\//i.test(url)) {
+        const link = add(box, 'a', item.title);
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+      } else add(box, 'p', item.title);
+      if (item.excerpt) previewText(box, item.excerpt, 3);
+    }
+  }
+
   function openDailyJudgmentDrawer(tradeDate, trigger = null) {
     const dj = idx.dailyMap.get(tradeDate);
     if (!dj) return;
     const cyc = idx.cycles.find(c => c.trade_date === tradeDate) || null;
-    openDrawerWith('每日多 Agent 研判 · ' + shortDay(tradeDate), body => {
+    openDrawerWith('日度总结与错误定价识别 · ' + shortDay(tradeDate), body => {
       add(body, 'span', DAILY_STAGE_LABELS[dj.status] || dj.status || '—',
         dj.status === 'arbitrated' ? 'badge tag' : 'badge');
+      const stages = {summary: '日度总结', local: '本地分析', news: '新闻核查', synthesis: '综合判断', draft: '初稿', gate: '复审判断', review: '独立复审', final: '裁决'};
+      for (const [name, info] of Object.entries(dj.stages || {})) {
+        const state = DAILY_STAGE_LABELS[info.status] || info.status;
+        add(body, 'p', [stages[name] || name, state, info.reason].filter(Boolean).join(' · '), 'sub');
+      }
       const f = dj.final || dj.draft;
       if (f) {
         add(body, 'h3', f.regime || '日度综合判断');
@@ -1838,9 +1908,10 @@
         if (f.reconciliation_note) add(body, 'p', '终审合成说明：' + f.reconciliation_note, 'sub');
         if (f.caveats) add(body, 'p', '局限与注意：' + f.caveats, 'sub');
       } else {
-        add(body, 'p', '当日多 Agent 研判未完成（' + (DAILY_STAGE_LABELS[dj.status] || dj.status) + '）。', 'sub');
+        add(body, 'p', '当日研判未完成（' + (DAILY_STAGE_LABELS[dj.status] || dj.status) + '）。', 'sub');
       }
 
+      if (dj.prices) renderPricing(body, dj);
       if (dj.gate) {
         add(body, 'p', `门控 Agent 判断（${dj.gate.needs_review ? '需复审' : '免复审'}）：${(dj.gate.reasons || []).map(r => TRIGGER_LABELS[r] || r).join('、') || '结构清晰'}`, 'sub');
         if (dj.gate.review_focus) add(body, 'p', '门控核查重点：' + dj.gate.review_focus, 'sub');
@@ -2063,12 +2134,14 @@
       if (study.agent_error) issues.push(study.agent_error);
       add(body, 'p', issues.length ? issues.join('；') : '当前窗口数据与行情状态无异常提示。');
 
-      add(body, 'h3', '指标公式与触发门槛');
+      add(body, 'h3', '指标公式与样本提示');
       add(body, 'p', `净情绪 S = (积极 − 消极) ÷ (积极 + 消极 + 中性)，门槛 ${idx.thresholds.s_min} 条。`);
       add(body, 'p', `净预期 E = (涨 − 跌) ÷ (涨 + 跌 + 平)，门槛 ${idx.thresholds.e_min} 条。`);
       add(body, 'p', `净交易倾向 B = (买入 + 加仓 − 卖出 − 减仓) ÷ 当前四类操作总数，门槛 ${idx.thresholds.b_min} 条。`);
       const cfg = man.config || {};
-      add(body, 'p', `触发参数：sentiment_cut ≥ ${cfg.sentiment_cut ?? 0.3}，move_pct ≥ ${cfg.move_pct ?? 1.0}%，最低独立作者 ${cfg.authors_min ?? 5} 位，作者键覆盖率 ≥ ${cfg.author_coverage_min ?? 0.8}。`);
+      if (man.research_path === 'pricing') {
+        add(body, 'p', '样本门槛仅作提示。每个入选完整交易周期由一位模型总结并决定是否深查。缺少有效行情时暂停定价研究。');
+      } else add(body, 'p', `触发参数：sentiment_cut ≥ ${cfg.sentiment_cut ?? 0.3}，move_pct ≥ ${cfg.move_pct ?? 1.0}%，最低独立作者 ${cfg.authors_min ?? 5} 位，作者键覆盖率 ≥ ${cfg.author_coverage_min ?? 0.8}。`);
 
       add(body, 'h3', '作者处理与版本');
       add(body, 'p', `高粉长文门槛：粉丝 ≥ ${rules.min_fans}，正文 ≥ ${rules.long_chars} 字，权重乘 ${rules.long_weight}；官方标识：${rules.official_markers.join(' / ')}。`);
