@@ -36,9 +36,12 @@ def _eastmoney(keyword):
                  source=r.get('mediaName') or '东方财富', code=r.get('code')) for r in articles]
 
 
-def _sina(symbol):
+def _sina(symbol, page=1):
     """Read the dated stock news index. Titles alone carry limited evidence."""
     url = f'https://vip.stock.finance.sina.com.cn/corp/go.php/vCB_AllNewsStock/symbol/{symbol.lower()}.phtml'
+    if page > 1:
+        url = ('https://vip.stock.finance.sina.com.cn/corp/view/vCB_AllNewsStock.php'
+               f'?symbol={symbol.lower()}&Page={page}')
     response = requests.get(url, timeout=(5, 12), allow_redirects=False)
     response.raise_for_status()
     html = unescape(response.content.decode('gb18030', 'replace')).replace(chr(160), ' ')
@@ -81,11 +84,44 @@ def select_articles(rows, start, end, terms):
 
 
 class NewsSearch:
-    """One search per symbol per run. Optional historical wire supplement per cycle."""
+    """Cache search results and dated pages per run. Optional historical wire supplement per cycle."""
     def __init__(self, token=None):
         self.token = token
         self._results = {}
         self._lock = Lock()
+
+    def _headlines(self, symbol, start, end):
+        """Locate the requested cycle in a newest-first index, bounded per lookup."""
+        start, end = (cn_datetime(t).strftime('%Y-%m-%d %H:%M') for t in (start, end))
+        result = []
+        low, page, high = 1, 1, None
+        for _ in range(14):
+            key = ('sina', symbol, page)
+            if key not in self._results:
+                try:
+                    self._results[key] = _sina(symbol) if page == 1 else _sina(symbol, page)
+                except (requests.RequestException, ValueError):
+                    self._results[key] = []
+            rows = self._results[key]
+            if not rows and page == 1:
+                break
+            if rows and min(r['datetime'] for r in rows) >= end:
+                low = page + 1
+                if page >= 64:
+                    break
+                page = min(64, page * 2) if high is None else (low + high) // 2
+            elif page > low:
+                high = page
+                page = (low + high) // 2
+            else:
+                result.extend(rows)
+                if not rows or min(r['datetime'] for r in rows) < start or page >= 64:
+                    break
+                page += 1
+                low = page
+                high = None
+        return result
+
 
     def __call__(self, symbol, name, start, end):
         name = re.sub(r'^(?:XD|DR|XR)', '', name or '').strip()
@@ -102,12 +138,7 @@ class NewsSearch:
         sources = {'eastmoney': 'unavailable' if public is None else 'recent_search'}
         if re.fullmatch(r'(SH|SZ|BJ)[0-9]{6}', symbol):
             with self._lock:
-                if ('sina', symbol) not in self._results:
-                    try:
-                        self._results['sina', symbol] = _sina(symbol)
-                    except (requests.RequestException, ValueError):
-                        self._results['sina', symbol] = None
-                sina = self._results['sina', symbol]
+                sina = self._headlines(symbol, start, end)
             sources['sina'] = 'recent_search' if sina else 'unavailable'
             rows.extend(sina or [])
         if self.token:

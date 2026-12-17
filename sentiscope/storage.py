@@ -735,6 +735,8 @@ def save_report_bundle(db_path, *, run_id='default', payload=None, summary_rows=
 
         if study is not None:
             manifest = dict(study.get('manifest') or {})
+            if study.get('period') is not None:
+                manifest['_period'] = study['period']
             if study.get('daily_agent_status') is not None:
                 manifest['_daily_agent_status'] = study.get('daily_agent_status')
             conn.execute(
@@ -872,6 +874,7 @@ def load_report_payload(db_path, *, run_id='default'):
                 ).fetchall()
             ]
             manifest_obj = json.loads(s_meta['manifest_json'])
+            period = manifest_obj.pop('_period', None)
             daily_agent_status = manifest_obj.pop('_daily_agent_status', None)
             study_page = dict(
                 status=s_meta['status'],
@@ -881,7 +884,7 @@ def load_report_payload(db_path, *, run_id='default'):
                 events=events,
                 time_series=windows,
                 outcomes=outcomes,
-                daily_judgments=daily_judgments,
+                period=period, daily_judgments=daily_judgments,
                 daily_agent_status=daily_agent_status,
                 pricing_note=s_meta['pricing_note'],
                 error_title=s_meta['error_title'],

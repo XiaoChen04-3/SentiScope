@@ -614,6 +614,39 @@
     return `本窗口发言 ${winTotal(win)} 条，净情绪 ${fmt(winSentiment(win))}（${winScored(win)} 条）。`;
   }
 
+  function renderPeriod(panel, period, activeWindow) {
+    const result = period.finding;
+    if (period.start && period.end) {
+      add(panel, 'small', `${period.start} 至 ${period.end} · ${period.valid}/${period.count} 个交易日已总结`, 'sub');
+    }
+    if (result) {
+      add(panel, 'h3', result.headline);
+      add(panel, 'p', result.assessment);
+      const box = add(panel, 'div', '', 'question');
+      add(box, 'b', '全期定价判断');
+      add(box, 'span', result.pricing);
+      const detail = add(panel, 'details', '', 'period-detail');
+      add(detail, 'summary', '反证与验证方法');
+      add(detail, 'p', result.limitation, 'sub');
+      const links = add(panel, 'div', '', 'flex period-dates');
+      add(links, 'small', '核对日期');
+      for (const date of result.dates) {
+        const trigger = button(links, date.slice(5), () => openDailyJudgmentDrawer(date, trigger), 'link');
+        trigger.setAttribute('aria-label', '核对 ' + date + ' 研判');
+      }
+    } else {
+      add(panel, 'h3', '暂无全期判断');
+      add(panel, 'p', DAILY_STAGE_LABELS[period.status] || '请检查日度结果与模型服务。');
+    }
+    if (activeWindow) {
+      const day = activeWindow.trade_date;
+      const pick = button(panel, '查看所选日期 ' + shortDay(day) + ' 详情　→', () => {
+        if (idx.dailyMap.has(day)) openDailyJudgmentDrawer(day, pick);
+        else openWindowDrawer(activeWindow.window_id, pick);
+      }, 'primary');
+    }
+  }
+
   function renderFocusPanel(panel) {
     panel.replaceChildren();
     const browsable = idx.browsableEvents;
@@ -627,6 +660,13 @@
     const icon = svgEl('svg', { width: '18', height: '18', viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'aria-hidden': 'true' });
     icon.append(svgEl('circle', { cx: '8', cy: '8', r: '6' }), svgEl('path', { d: 'M12 12l6 6M4 8h2l2-3 2 6 1-3h3' }));
     h2.append(icon, document.createTextNode('市场研究发现'));
+
+    const period = current.study?.period;
+    if (period) {
+      panel.classList.add('period');
+      renderPeriod(panel, period, activeWindow);
+      return;
+    }
 
     if (browsable.length > 1 && activeEvent && activeEvent.eligibility !== 'blocked') {
       const pos = browsable.findIndex(e => e.event_id === activeEvent.event_id);
@@ -920,6 +960,8 @@
   }
 
   const DAILY_STAGE_LABELS = {
+    weak: '弱', moderate: '中', strong: '强',
+    no_discussion: '没有发言', no_valid_summaries: '无可用日度判断', no_complete_days: '无完整周期',
     complete: '完成', cached: '复用缓存', flagged: '待深查', researched: '已核查',
     missing_price: '缺少当日行情', summary_only: '无需深查', incomplete: '证据链不完整',
     no_matches: '窗口内未检索到相关新闻', unavailable: '新闻服务不可用',
@@ -956,11 +998,25 @@
     const titleWrap = add(head, 'div', '', 'flex');
     add(titleWrap, 'h2', '日度总结与错误定价识别');
     add(titleWrap, 'span', `${idx.dailyJudgments.length} 个交易日`, 'tag');
+    const hasResearch = idx.dailyJudgments.some(d => d.research);
+    if (hasResearch) {
+      const leads = idx.dailyJudgments.filter(d =>
+        ['possible_overpricing', 'possible_underpricing'].includes(d.research?.direction));
+      const jump = add(panel, 'div', '', 'lead-list');
+      add(jump, 'b', `方向线索 · ${leads.length} 天`);
+      for (const d of leads) {
+        const {direction, strength, source} = d.research;
+        const tag = source === 'local_only' ? ' · 仅本地' : '';
+        const btn = button(jump, `${d.trade_date.slice(5)} ${DAILY_STAGE_LABELS[direction]} · ${DAILY_STAGE_LABELS[strength]}${tag}`,
+          () => openDailyJudgmentDrawer(d.trade_date, btn), 'link');
+      }
+      add(panel, 'small', '方向是待验证的研究假设。强度指证据支持程度，不能解读为偏差幅度。仅本地表示综合核查未完成。');
+    }
 
     const wrap = add(panel, 'div', '', 'table');
     const tbl = add(wrap, 'table', '');
     const hrow = add(add(tbl, 'thead', ''), 'tr', '');
-    for (const h of ['交易日', '收盘 / 涨跌', '成交量 / 量比', '净情绪 S', '日度摘要', '定价核查', '操作']) {
+    for (const h of ['交易日', '收盘 / 涨跌', '成交量 / 量比', '净情绪 S', '日度摘要', ...(hasResearch ? ['研究方向', '证据强度', '引用 / 检索'] : ['定价核查']), '操作']) {
       add(hrow, 'th', h);
     }
     const tbody = add(tbl, 'tbody', '');
@@ -994,14 +1050,57 @@
       const sVal = winSentiment(cyc);
       add(add(tr, 'td', ''), 'span', fmt(sVal), tone(sVal));
       add(add(tr, 'td', ''), 'b', dj.final?.regime || dj.draft?.regime || '—');
-      const result = dj.pricing?.judgment || dj.status;
-      add(add(tr, 'td', ''), 'span', DAILY_STAGE_LABELS[result] || result || '—',
+      const result = dj.research?.direction || dj.pricing?.judgment || dj.status;
+      const verdict = add(tr, 'td', '');
+      const local = dj.local_analysis?.judgment;
+      if (dj.research?.source === 'local_only') {
+        add(verdict, 'small', '仅本地 · 核查未完成', 'local-view');
+      } else if (local && local !== dj.pricing?.judgment) {
+        add(verdict, 'small', '本地 · ' + (DAILY_STAGE_LABELS[local] || local), 'local-view');
+      }
+      add(verdict, 'span', DAILY_STAGE_LABELS[result] || result || '—',
         dj.status === 'arbitrated' ? 'badge tag' : 'badge');
+      if (hasResearch) {
+        add(tr, 'td', DAILY_STAGE_LABELS[dj.research?.strength] || '—');
+        add(tr, 'td', dj.tool_trace?.length ?
+          `${dj.local_analysis?.evidence_ids?.length || 0} / ${dj.evidence?.length || 0}` : '—');
+      }
       const actTd = add(tr, 'td', '');
       const detBtn = button(actTd, '研判详情 ›', e => {
         e.stopPropagation();
         openDailyJudgmentDrawer(dj.trade_date, detBtn);
       }, 'link');
+    }
+  }
+
+  function renderCoverage(panel, period) {
+    const posts = current.post_summary || current.overall;
+    if (!posts?.total) return;
+    const block = add(panel, 'section', '', 'coverage');
+    const header = add(block, 'div', '', 'row');
+    add(header, 'b', '全期主帖 · 情绪计分');
+    add(header, 'strong', `${posts.scored} / ${posts.total} 条 · ${(100 * posts.scored / posts.total).toFixed(1)}%`);
+    const bar = add(block, 'div', '', 'coverage-bar');
+    bar.setAttribute('aria-hidden', 'true');
+    const filters = add(block, 'div', '', 'coverage-links');
+    for (const [label, key, color] of [
+      ['积极', 'positive', '#d55149'], ['消极', 'negative', '#008875'], ['中性', 'neutral', '#5476de'],
+      ['混合', 'mixed', '#9370d7'], ['无法判断', 'unknown', '#93a2ba'],
+      ['无关', 'unrelated', '#c1cad9'], ['待处理', 'pending', '#da932e']
+    ]) {
+      const n = posts[key] || 0;
+      if (!n) continue;
+      const part = add(bar, 'i');
+      part.style.flex = String(n);
+      part.style.background = color;
+      const link = button(filters, label + ' ' + n, () =>
+        openMessagesDrawer({scope: 'post', sent: label}, link), 'link');
+      link.style.setProperty('--dot', color);
+    }
+    add(block, 'small', '积极、消极和中性计入 S。点击分类查原文，预期和交易行为单独统计。');
+    const c = period.counts;
+    if (c) {
+      add(block, 'small', `完整交易日 · S 与涨跌同号 ${c.same_sign} 天，异号 ${c.opposite_sign} 天，零值或缺失 ${c.zero_or_missing} 天。计分少于 10 条的有 ${c.thin_days} 天。`);
     }
   }
 
@@ -1022,6 +1121,7 @@
     listPanel.id = 'list';
 
     renderChartPanelSkeleton(chartPanel);
+    if (current.study?.period) renderCoverage(chartPanel, current.study.period);
     renderFocusPanel(focusPanel);
     if (current.study?.manifest?.research_path === 'pricing') listPanel.remove();
     else renderEventsTable(listPanel);
@@ -1832,6 +1932,11 @@
   }
 
   function renderPricing(body, dj) {
+    if (dj.research) {
+      const r = dj.research;
+      const source = r.source === 'local_only' ? '仅本地 · 核查未完成' : '综合研判';
+      add(body, 'h4', `${DAILY_STAGE_LABELS[r.direction]} · 证据${DAILY_STAGE_LABELS[r.strength]} · ${source}`);
+    }
     const p = dj.prices;
     const pp = value => Number.isFinite(value) ? value.toFixed(2) + ' 个百分点' : '—';
     add(body, 'h4', '当日表现与基准比较');
@@ -1943,7 +2048,8 @@
       }
 
       if (dj.evidence?.length) {
-        add(body, 'h4', '调取并引用的脱敏言论 / 楼中楼');
+        const cited = new Set(dj.local_analysis?.evidence_ids || []);
+        add(body, 'h4', `检索 ${dj.evidence.length} 条 · 本地研判引用 ${cited.size} 条`);
         for (const ev of dj.evidence) {
           const box = add(body, 'div', '', 'quote');
           if (ev.uid) {
@@ -1956,7 +2062,7 @@
             const dis = button(box, `${ev.evidence_id}（无原文）`, () => {});
             dis.disabled = true;
           }
-          add(box, 'span', ` [${ev.sentiment || '—'}] `);
+          add(box, 'span', ` ${cited.has(ev.evidence_id) ? '已引用' : '仅检索'} · ${ev.sentiment || '—'} `);
           previewText(box, ev.text, 2);
         }
       }
@@ -2143,6 +2249,12 @@
         add(body, 'p', '样本门槛仅作提示。每个入选完整交易周期由一位模型总结并决定是否深查。缺少有效行情时暂停定价研究。');
       } else add(body, 'p', `触发参数：sentiment_cut ≥ ${cfg.sentiment_cut ?? 0.3}，move_pct ≥ ${cfg.move_pct ?? 1.0}%，最低独立作者 ${cfg.authors_min ?? 5} 位，作者键覆盖率 ≥ ${cfg.author_coverage_min ?? 0.8}。`);
 
+      if (idx.dailyJudgments.some(d => d.research)) {
+        add(body, 'h3', '方向与证据');
+        add(body, 'p', 'S 包括对标的的即时感受，E 要求明确预期，B 只计当前自述买卖。单纯涨跌事实不代表作者态度。');
+        add(body, 'p', '本地研判先查本交易周期的脱敏原文片段，每条至多 140 字。检索与实际引用分别计数，点击证据编号可回看原文。');
+        add(body, 'p', '仅本地或证据链不足标为弱。新闻只有标题、或综合方向与本地不一致时，证据至多为中。可能高估和可能低估仅供后续验证。');
+      }
       add(body, 'h3', '作者处理与版本');
       add(body, 'p', `高粉长文门槛：粉丝 ≥ ${rules.min_fans}，正文 ≥ ${rules.long_chars} 字，权重乘 ${rules.long_weight}；官方标识：${rules.official_markers.join(' / ')}。`);
       add(body, 'p', `模板版本：${current.template_version || '—'} · Schema：${current.report_schema || '—'} · 快照：${man.snapshot_id || '—'}`, 'sub');
@@ -2292,4 +2404,6 @@
   get('btnExport').onclick = () => openExportDrawer(get('btnExport'));
 
   selectTarget(targets[0].code);
+  const dayLink = /^#day=(\d{4}-\d{2}-\d{2})$/.exec(location.hash);
+  if (dayLink && idx.dailyMap.has(dayLink[1])) openDailyJudgmentDrawer(dayLink[1]);
 })();

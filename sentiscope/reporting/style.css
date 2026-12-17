@@ -163,7 +163,7 @@ td:first-child,th:first-child{text-align:left;padding-left:24px}
 td:last-child,th:last-child{padding-right:24px}
 tr[data-i]{cursor:pointer}
 td small{margin-left:5px}
-footer{margin:24px 0 40px;font-size:12px}
+footer{margin:16px 0 0;padding-bottom:14px;font-size:12px}
 .footer-links{display:flex;flex-wrap:wrap;gap:12px}
 .footer-links a{color:var(--blue);text-decoration:none}
 .footer-links a:hover{text-decoration:underline}
@@ -304,3 +304,30 @@ button[hidden],div[hidden]{display:none}
   .table{overflow:visible}
   td,th{padding:6px;font-size:10px}
 }
+
+.focus .period-dates{flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 16px}
+.focus .period-dates .link{padding:4px 7px;background:#eef3ff;border-radius:5px}
+
+.grid:has(.period){align-items:start;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)}
+.focus.period{min-height:0;padding:18px 20px;gap:10px}
+.focus.period h3{font-size:19px;margin:0}
+.focus.period p,.focus.period .question{margin:0;line-height:1.65}
+.focus.period .period-dates{margin:0}
+.period-detail{margin:0;padding:9px 0 0;color:var(--muted);font-size:13px}
+.period-detail summary{color:var(--blue)}
+.period-detail[open] summary{margin-bottom:6px}
+.coverage{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.coverage strong{color:var(--blue);font-size:14px}
+.coverage-bar{display:flex;height:7px;border-radius:5px;overflow:hidden;margin:10px 0 6px}
+.coverage-links{display:flex;flex-wrap:wrap;gap:2px 12px;margin-bottom:6px}
+.coverage-links .link{font-size:13px;color:var(--ink);font-weight:500}
+.coverage-links .link::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--dot)}
+.coverage small,.local-view{display:block;font-size:12px;line-height:1.7}
+#chartPanel>.row>.flex{flex-wrap:wrap}
+@media(max-width:900px){.grid:has(.period){grid-template-columns:minmax(0,1fr)}}
+@media print{.grid:has(.period){display:block}.coverage-links button{display:inline-flex!important}}
+
+.lead-list{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:10px 0}
+.lead-list .link{background:#eef3ff;padding:5px 9px;border-radius:6px;font-size:13px}
+#dailyList td,#dailyList th{padding:11px 12px}
+#dailyList td:nth-child(5){white-space:normal;min-width:10em;max-width:22em;text-align:left}

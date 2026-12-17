@@ -111,13 +111,19 @@ def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
             if study_mode in ('single','auto','independent'):
                 try:
                     from sentiscope.analysis.daily_agents import run_daily_judgments
+                    from sentiscope.analysis.period import summarize_period
                     from sentiscope.analysis.pricing import publish
                     from sentiscope.providers.news import NewsSearch
                     daily = run_daily_judgments(
                         result, report_rows, provider=provider, key=key, offline=offline,
                         agent_mode=study_mode, name=name, news_search=NewsSearch(news_token),
                         db_path=None if str(db_path)==':memory:' else db_path, notify=notify)
-                    study_view.update(daily_judgments=daily['days'], daily_agent_status=daily['status'],
+                    notify('汇总全期交易日判断')
+                    period = summarize_period(result, daily['days'], provider=provider, key=key,
+                                              offline=offline, db_path=db_path)
+                    daily['period'] = period
+                    daily['http_calls'] += period['http_calls']
+                    study_view.update(period=period, daily_judgments=daily['days'], daily_agent_status=daily['status'],
                                       agent_status=daily['status'], http_calls=daily['http_calls'])
                     study_view['events'] = publish(result, daily)
                 except Exception as exc:

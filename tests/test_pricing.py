@@ -57,11 +57,50 @@ class PricingFlow(unittest.TestCase):
         day = result['days'][0]
         self.assertEqual(day['status'], 'incomplete')
         self.assertNotIn('pricing', day)
+        self.assertEqual(day['research'], dict(direction='possible_underpricing',
+                                               strength='weak', source='local_only'))
         self.assertEqual(result['http_calls'], 2)
         self.search.assert_called_once_with('SH600887', 'SH600887', START, END)
         events = publish(self.study, result)
         self.assertEqual(events[0]['selection'], 'unselected')
         self.assertTrue((self.study['path'] / 'daily-judgments.jsonl').is_file())
+
+    def test_empty_tool_result_fetches_actual_evidence_before_judgment(self):
+        rows = [dict(symbol='SH600887', message_id='42', message_type='post', text='失望透了',
+                     published_at='2026-12-14T10:00:00+08:00', sentiment='消极')]
+        self.search.return_value = dict(status='matched', items=[
+            dict(news_id='N001', published_at='2026-12-14T11:00:00+08:00',
+                 title='新闻标题', excerpt='', source='测试')])
+
+        def respond(key, prompt, payload, **kw):
+            kw['before_request']()
+            data = json.loads(payload)
+            if 'articles' in data:
+                result = dict(judgment='insufficient', explanation='标题无关', news_ids=['N001'])
+            elif 'local' in data:
+                result = dict(judgment='possible_underpricing', strength='strong', explanation='情绪与价格分歧',
+                              falsifier='存在基本面变化', follow_up='核对公告')
+            elif 'evidence' in data:
+                self.assertEqual(data['evidence']['items'][0]['text'], '失望透了')
+                result = dict(judgment='possible_underpricing', explanation='悲观', counterargument='小样本',
+                              metric_ids=['M001'], evidence_ids=['Q001'])
+            elif '只用本地' in prompt:
+                return json.dumps(dict(action='query', tool='search_day_messages',
+                                       args=dict(keyword='未出现的词'), why='核对原文')), {}
+            else:
+                return json.dumps(self.summary), {}
+            return json.dumps(dict(result, trade_date=DAY)), {}
+
+        with patch('sentiscope.providers.opencode.complete', side_effect=respond):
+            result = run_daily_judgments(self.study, rows, **self.options)
+        day = result['days'][0]
+        self.assertEqual(day['research'], dict(direction='possible_underpricing',
+                                              strength='weak', source='synthesis'))
+        self.assertEqual([q['returned_evidence_ids'] for q in day['tool_trace']], [[], ['Q001']])
+        self.assertEqual(day['local'][0]['message_id'], '42')
+        replay = run_daily_judgments(self.study, rows, offline=True, **self.options)['days'][0]
+        self.assertEqual(replay['research'], day['research'])
+        self.assertEqual(replay['tool_trace'], day['tool_trace'])
 
     def test_no_retroactive_news_for_asof(self):
         self.study['manifest'].update(mode='asof', decision_at=END)

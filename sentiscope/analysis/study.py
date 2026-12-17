@@ -28,8 +28,8 @@ class StudyConfig:
     market_code: str = '000300.SH'
     max_packets: int = 3
     http_budget: int = 6
-    daily_agent_days: int = 5
-    daily_http_budget: int = 25
+    daily_agent_days: int | None = None
+    daily_http_budget: int | None = None
     input_chars: int = 12000
     rule_version: str = 'study-1'
 
@@ -41,8 +41,9 @@ class StudyConfig:
             raise ValueError('作者覆盖率须在 (0,1]')
         if self.sentiment_cut < 0 or self.move_pct < 0:
             raise ValueError('研究阈值不能为负数')
-        if min(self.max_packets, self.http_budget, self.daily_agent_days,
-               self.daily_http_budget, self.input_chars) < 0:
+        limits = (self.max_packets, self.http_budget, self.daily_agent_days,
+                  self.daily_http_budget, self.input_chars)
+        if any(limit is not None and limit < 0 for limit in limits):
             raise ValueError('研究预算不能为负数')
 
     def as_dict(self):

@@ -310,7 +310,7 @@ class DailyUpgradeTests(unittest.TestCase):
                 self.assertNotIn('cycle', data)
                 result = dict(judgment='conflicts', explanation='不支持发布前的下跌。', news_ids=['N001'])
             elif 'local' in data:
-                result = dict(judgment='possible_underpricing', explanation='下跌与信息不符。',
+                result = dict(judgment='possible_underpricing', strength='moderate', explanation='下跌与信息不符。',
                               falsifier='基本面恶化。', follow_up='跟踪后续超额表现。')
             elif 'evidence' in data:
                 result = dict(judgment='possible_underpricing', explanation='发言分歧。',
@@ -336,6 +336,7 @@ class DailyUpgradeTests(unittest.TestCase):
         self.assertEqual(res['http_calls'], 5)
         self.assertEqual(day0['status'], 'researched')
         self.assertEqual(day0['pricing']['judgment'], 'possible_underpricing')
+        self.assertEqual(day0['research']['strength'], 'moderate')
         self.assertNotIn('13800138000', json.dumps(calls, ensure_ascii=False))
         self.assertNotIn('evidence', calls[0])
         self.assertNotIn('rule_events', calls[0])

@@ -146,6 +146,8 @@ class DailyEvidenceRetriever:
 
     def execute(self, tool_name, args):
         args = args if isinstance(args, dict) else {}
+        if tool_name == 'sample_day':
+            return self._sample_day()
         if tool_name == 'fetch_segment_messages':
             return self._fetch_segment_messages(args)
         if tool_name == 'fetch_hot_threads':
@@ -155,6 +157,23 @@ class DailyEvidenceRetriever:
         if tool_name == 'search_day_messages':
             return self._search_day_messages(args)
         raise ValueError(f'不支持的查询工具：{tool_name}')
+
+    def _sample_day(self):
+        """Interleave viewpoints and time segments without returning the entire feed."""
+        groups = {}
+        for row in self.items:
+            groups.setdefault((row.get('sentiment'), row['_seg']), []).append(row)
+        ordered = sorted(groups, key=lambda k: (k[0] not in ('积极', '消极'), -len(groups[k])))
+        sample = []
+        for offset in range(6):
+            for group in ordered:
+                if len(groups[group]) > offset:
+                    sample.append(self._register(groups[group][offset]))
+                if len(sample) == 6:
+                    break
+            if len(sample) == 6:
+                break
+        return dict(tool='sample_day', items=sample, matched_total=len(self.items))
 
     def _sort_rows(self, rows, sort_by):
         if sort_by == 'likes' and not self._like_blocked:

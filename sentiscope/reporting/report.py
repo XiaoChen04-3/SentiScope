@@ -12,7 +12,7 @@ from sentiscope.storage import db_file, load_report_payload, save_report_bundle
 
 
 REPORT_SCHEMA = 'report-2'
-TEMPLATE_VERSION = '2026-12-16.1'
+TEMPLATE_VERSION = '2026-12-17.2'
 _NON_CYCLE_PRICE_FIELDS = (
     'open', 'high', 'low', 'close', 'pre_close', 'pct_chg', 'gap_pct',
     'intraday_pct', 'market_pct', 'industry_pct', 'excess_market_pp',
@@ -227,7 +227,7 @@ def _study_page(study, rows):
             trade_date=day_rec.get('trade_date'),
             status=day_rec.get('status'),
             stages=day_rec.get('stages', {}),
-            prices=day_rec.get('prices'), pricing=day_rec.get('pricing'),
+            prices=day_rec.get('prices'), pricing=day_rec.get('pricing'), research=day_rec.get('research'),
             local_analysis=day_rec.get('local_analysis'), news_analysis=day_rec.get('news_analysis'),
             news_sources=day_rec.get('news_sources'),
             trigger_reasons=list(day_rec.get('trigger_reasons') or []),
@@ -246,7 +246,7 @@ def _study_page(study, rows):
         agent_error=safe_error(study['agent_error']) if study.get('agent_error') else None,
         manifest=page_manifest, events=out_events,
         time_series=time_series, outcomes=outcomes,
-        daily_judgments=daily_judgments,
+        period=study.get('period'), daily_judgments=daily_judgments,
         daily_agent_status=study.get('daily_agent_status'),
         pricing_note=study.get('pricing_note'), error_title=study.get('error_title'),
         error=safe_error(study['error']) if study.get('error') else None,

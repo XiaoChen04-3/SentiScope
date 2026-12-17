@@ -149,7 +149,7 @@ def build_daily_packet(symbol, trade_date, windows, rows, *,
 
 QUERY_SCHEMA = contracts.record(
     action=contracts.choice(['query']),
-    tool=contracts.choice(['fetch_segment_messages', 'fetch_hot_threads',
+    tool=contracts.choice(['sample_day', 'fetch_segment_messages', 'fetch_hot_threads',
                            'fetch_divergent_replies', 'search_day_messages']),
     args=dict(type='object', additionalProperties=False, properties=dict(
         segment=contracts.choice(['pre', 'half_am', 'lunch', 'half_pm']),
@@ -267,14 +267,24 @@ class _Day:
                                    for r in self.retriever.items]
         identity = dict(self.identity, stage=stage, p_hash=_packet_hash(context))
         trace = []
+        returned = []
+
+        def retrieve(query):
+            before = set(self.retriever.available_evidence_ids())
+            material = self.retriever.execute(query['tool'], query['args'])
+            trace.append(query)
+            returned.append(sorted(set(self.retriever.available_evidence_ids()) - before))
+            return material
+
         try:
             cached = _read_stage_cache(self.db_path, self.cache_dir, **identity)
             if cached:
                 if stage == 'local':
                     for item in cached.get('tool_trace', []):
                         query = contracts.validate(item, QUERY_SCHEMA)
-                        self.retriever.execute(query['tool'], query['args'])
-                        trace.append(query)
+                        retrieve(query)
+                    if self.retriever.items and not self.retriever.available_evidence_ids():
+                        raise ValueError('missing cached retrieval')
                 result = _validate(cached['finding'], self._schema(stage, payload))
                 info['status'] = 'cached'
                 return result
@@ -284,25 +294,35 @@ class _Day:
 
             def ask(data, allow_query):
                 schema = self._schema(stage, payload)
-                prompt = pricing.PROMPTS[stage] + pricing.COMMON + contracts.encode(schema)
+                prompt = pricing.PROMPTS[stage] + pricing.COMMON
                 if allow_query:
-                    prompt += ' 或查询一次，时段工具需 segment，关键词工具需 keyword：' + contracts.encode(QUERY_SCHEMA)
-                elif stage == 'local':
-                    prompt += ' 查询已结束，只能提交最终结论。'
+                    prompt += ('本轮必须只提交一次查询。sample_day 可抽取全日不同时段和立场，args 用 {}。'
+                               '查时段需 segment，查关键词需 keyword，若没有回复不要查回复。'
+                               + contracts.encode(QUERY_SCHEMA))
+                else:
+                    prompt += contracts.encode(schema)
+                    if stage == 'local':
+                        prompt += ('检索结束，基于返回材料提交结论。严禁在任何输出字段出现以下字样，'
+                                   '即使引文也不允许：抄底、止损、目标价、做多、做空、逢低买、逢高卖。'
+                                   '只概括情绪，例如“有乐观发言”，不要逐字引用，证据用编号。')
                 raw, usage = opencode.complete(self.key, prompt, contracts.encode(data),
                                               max_tokens=1400, provider=self.provider,
                                               before_request=count, session=uuid.uuid4().hex)
                 info['tokens'] += int((usage or {}).get('total_tokens') or 0)
                 obj = json.loads(raw)
-                if allow_query and isinstance(obj, dict) and obj.get('action') == 'query':
+                if allow_query:
                     return contracts.validate(obj, QUERY_SCHEMA)
                 return _validate(obj, schema)
 
-            result = ask(payload, stage == 'local')
-            if result.get('action') == 'query':
-                trace.append(result)
-                evidence = self.retriever.execute(result['tool'], result['args'])
-                result = ask(dict(payload, query=result, evidence=evidence), False)
+            if stage == 'local' and self.retriever.items:
+                query = ask(payload, True)
+                evidence = retrieve(query)
+                if not returned[-1]:
+                    query = dict(action='query', tool='sample_day', args={}, why='初次检索为空，按时段和情绪补查')
+                    evidence = retrieve(query)
+                result = ask(dict(payload, query=query, evidence=evidence), False)
+            else:
+                result = ask(payload, False)
             _write_stage_cache(self.db_path, self.cache_dir, **identity, status='complete',
                                trigger_reasons=[], tool_trace=trace, finding=result,
                                tokens=info['tokens'], http_calls=info['http_calls'])
@@ -318,7 +338,7 @@ class _Day:
         finally:
             if stage == 'local':
                 self.record['tool_trace'] = [dict(stage=stage, **q,
-                    returned_evidence_ids=self.retriever.available_evidence_ids()) for q in trace]
+                    returned_evidence_ids=ids) for q, ids in zip(trace, returned)]
         return None
 
     def screen(self):
@@ -326,6 +346,8 @@ class _Day:
         self.record['final'] = result
         if result is None:
             self.record['status'] = self.record['stages']['summary']['status']
+        elif not (self.packet['cycle'].get('all_total') or self.packet['cycle'].get('total')):
+            self.record['status'] = 'no_discussion'
         elif not result['needs_research']:
             self.record['status'] = 'summary_only'
         elif self.packet['prices']['pct_chg'] is None:
@@ -381,12 +403,23 @@ class _Day:
             trade_date=self.day, symbol=self.packet['symbol'], prices=self.packet['prices'],
             summary=self.record['final'], local=primary, news=external))
         if combined:
-            if 'insufficient' in (primary['judgment'], external['judgment']):
-                combined = dict(combined, judgment='insufficient',
-                                explanation='至少一条证据链不足，无法确认定价偏差。')
+            if ('insufficient' in (combined['judgment'], primary['judgment'], external['judgment'])
+                    or not primary['evidence_ids']):
+                combined = dict(combined, strength='weak')
+            elif combined['strength'] == 'strong' and (
+                    not any(a.get('excerpt') for a in self.record['news_sources']['items'])
+                    or combined['judgment'] != primary['judgment']):
+                combined = dict(combined, strength='moderate')
             self.record.update(pricing=combined, status='researched')
 
     def finish(self):
+        combined = self.record.get('pricing')
+        local = self.record.get('local_analysis')
+        if combined or local:
+            self.record['research'] = dict(
+                direction=(combined or local)['judgment'],
+                strength=combined['strength'] if combined else 'weak',
+                source='synthesis' if combined else 'local_only')
         stages = list(self.record['stages'].values())
         self.record.update(evidence=self.retriever.snapshot_evidence_items(), local=self.retriever.local,
                            tokens=sum(x.get('tokens', 0) for x in stages),
@@ -407,20 +440,26 @@ def run_daily_judgments(study, rows, *, provider=None, key=None, offline=False,
     manifest = study['manifest']
     config = manifest.get('config') or {}
     windows = study['windows']
-    cap = int(config.get('daily_http_budget', 25))
-    counter = _Budget(cap if budget is None else min(cap, budget))
     cutoff = manifest.get('decision_at')
     cycles = sorted((w for w in windows if w['kind'] == 'cycle' and w.get('is_complete', True)
                      and w.get('coverage_status') not in ('partial', 'gap')
-                     and (w.get('all_total') or w.get('total') or 0) > 0
                      and (not cutoff or cn_datetime(w['end']) <= cn_datetime(cutoff))),
                     key=lambda w: w['trade_date'], reverse=True)
+    limit = config.get('daily_agent_days')
+    if limit is not None:
+        cycles = cycles[:max(0, int(limit))]
+    # Reserve one summary, two local calls, one news check and one synthesis per cycle.
+    cap = config.get('daily_http_budget')
+    cap = 5 * len(cycles) if cap is None else int(cap)
+    counter = _Budget(cap if budget is None else min(cap, budget))
     days = []
-    for cycle in cycles[:int(config.get('daily_agent_days', 5))]:
+    for cycle in cycles:
         packet, retriever = build_daily_packet(
             manifest['symbol'], cycle['trade_date'], windows, rows,
             mode=manifest.get('mode', 'review'), cutoff=cutoff, snapshot_id=manifest['snapshot_id'])
         packet['name'] = name or manifest['symbol']
+        if not (cycle.get('all_total') or cycle.get('total')):
+            packet['coverage_note'] = '周期内没有发言，仅描述行情，情绪无法判断，needs_research 必须为 false。'
         day = _Day(packet, retriever, provider, key, offline, counter, Path(cache or DEFAULT_CACHE), db_path)
         days.append(day)
     if not days:
@@ -428,14 +467,17 @@ def run_daily_judgments(study, rows, *, provider=None, key=None, offline=False,
     search = news_search or NewsSearch()
     with ThreadPoolExecutor(max_workers=2) as pool:
         # Summary coverage takes precedence over optional deep research.
-        for day in days:
-            notify(f'日度总结 {day.day}')
+        def screen(day):
             day.screen()
+            return day.day
+
+        for date in pool.map(screen, days):
+            notify(f'日度总结 {date}')
         for day in days:
             if day.record['status'] == 'flagged' and agent_mode != 'single':
                 notify(f'错误定价核查 {day.day} · 本地与新闻并行')
                 day.investigate(search, pool)
     records = [day.finish() for day in days]
-    done = {'summary_only', 'researched'} | ({'flagged'} if agent_mode == 'single' else set())
+    done = {'summary_only', 'researched', 'no_discussion'} | ({'flagged'} if agent_mode == 'single' else set())
     status = 'complete' if all(row['status'] in done for row in records) else 'partial'
     return dict(status=status, days=records, http_calls=counter.calls)
