@@ -12,6 +12,8 @@ from sentiscope.reporting.report import render
 from sentiscope.research.verify import verify as verify_research
 from sentiscope.research.viewer import render as render_research
 from sentiscope.storage import (
+    BUSINESS_TABLES,
+    LegacyDatabaseError,
     SCHEMA_VERSION,
     connect_db,
     db_file,
@@ -27,24 +29,25 @@ from sentiscope.storage import (
 
 
 class StorageTests(unittest.TestCase):
-    def test_wal_and_legacy_schema_migration(self):
+    def test_fresh_nine_table_schema_and_legacy_database_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'legacy.db'
-            legacy = sqlite3.connect(path)
-            legacy.executescript("""
-                CREATE TABLE messages(run TEXT, uid TEXT, raw TEXT, PRIMARY KEY(run, uid));
-                CREATE TABLE labels(uid TEXT, hash TEXT, result TEXT, PRIMARY KEY(uid, hash));
-                INSERT INTO labels VALUES('BK0088:/post/1', 'h1', '{"sentiment":"积极"}');
-            """)
-            legacy.commit()
-            legacy.close()
-
+            path = Path(tmp) / 'fresh.db'
             with connect_db(path) as conn:
                 self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
                 self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone()[0].lower(), 'wal')
                 self.assertEqual(conn.execute('PRAGMA foreign_keys').fetchone()[0], 1)
-                row = conn.execute('SELECT result FROM labels WHERE uid=?', ('BK0088:/post/1',)).fetchone()
-                self.assertEqual(json.loads(row['result'])['sentiment'], '积极')
+                tables = {row[0] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+                self.assertEqual(tables, BUSINESS_TABLES)
+                self.assertEqual(len(tables), 9)
+
+            legacy_path = Path(tmp) / 'legacy.db'
+            legacy = sqlite3.connect(legacy_path)
+            legacy.execute('CREATE TABLE labels(uid TEXT PRIMARY KEY)')
+            legacy.commit()
+            legacy.close()
+            with self.assertRaises(LegacyDatabaseError):
+                open_db(legacy_path)
 
     def test_collection_sqlite_inputs_and_dedup(self):
         with tempfile.TemporaryDirectory() as tmp:

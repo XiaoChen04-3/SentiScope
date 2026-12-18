@@ -15,7 +15,6 @@ from sentiscope.storage import (
     load_collection_rows,
     save_canonical_thread_state,
     save_collection_rows,
-    save_thread_checkpoint,
     upsert_canonical_messages,
 )
 
@@ -64,7 +63,6 @@ def expand(client, posts, out, state, *, threads_mode='full', store_db=None):
             continue
         if info['expected'] == 0:
             info.update(done=True, count=0)
-            save_thread_checkpoint(db_path, 'default', pid, info)
             if store_db is not None:
                 save_canonical_thread_state(store_db, root['symbol'], pid, info)
             continue
@@ -83,7 +81,6 @@ def expand(client, posts, out, state, *, threads_mode='full', store_db=None):
                     cached_replies[pid] = reused
                     if reused:
                         save_collection_rows(out, root['symbol'], reused, kind='comment', source='xueqiu')
-                    save_thread_checkpoint(db_path, 'default', pid, info)
                     continue
         existing = load_collection_rows(db_path, symbol=root['symbol'], root_id=pid)
         found = {r['message_id']: r for r in existing if r.get('message_type') != 'post'}
@@ -104,7 +101,6 @@ def expand(client, posts, out, state, *, threads_mode='full', store_db=None):
                     if store_db is not None:
                         upsert_canonical_messages(store_db, list(found.values()))
                 info.update(done=False, count=len(found), smart_capped=True)
-                save_thread_checkpoint(db_path, 'default', pid, info)
                 if store_db is not None:
                     save_canonical_thread_state(store_db, root['symbol'], pid, info)
                 save_report(out, state)
@@ -159,7 +155,6 @@ def expand(client, posts, out, state, *, threads_mode='full', store_db=None):
                         filtered=info['filtered'] or data.get(
                             'has_filtered') in (True, 1, '1', 'true'),
                         mismatch=info['expected'] is not None and info['expected'] != len(found))
-            save_thread_checkpoint(db_path, 'default', pid, info)
             if store_db is not None:
                 save_canonical_thread_state(store_db, root['symbol'], pid, info)
             save_report(out, state)

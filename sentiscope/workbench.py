@@ -117,7 +117,7 @@ def collect(code, out, threads='off', store_db=None, limit=None):
             ctx.close()
 
 
-def analyze(code,settings,mode,threads,notify,resume=None,refresh=False):
+def analyze(code,settings,mode,threads,notify,resume=None,refresh=False,enable_news=True):
     from sentiscope.providers.market import fetch, load_market
     from sentiscope.storage import load_canonical_messages
     provider,key,token=settings
@@ -159,4 +159,4 @@ def analyze(code,settings,mode,threads,notify,resume=None,refresh=False):
             notify('行情暂不可用，继续生成报告')
     return analyze_target(code, rows, out, HOME/'labels.db', HOME/'market',
         provider=provider, key=key, label_source=(resume/'labels.jsonl') if resume else None, prices=market_policy,
-        review=None,study_mode=study_mode,notify=notify,news_token=token)
+        review=None,study_mode=study_mode,notify=notify,enable_news=enable_news,news_token=token)

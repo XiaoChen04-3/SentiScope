@@ -1,447 +1,51 @@
-"""Unified SQLite storage layer with WAL mode, schema migrations, and repositories."""
+"""Nine-table SQLite storage and rebuildable file-sidecar helpers."""
 from contextlib import contextmanager
 import csv
 import hashlib
 import json
+import math
+import os
+import re
 import sqlite3
-from datetime import datetime
+import tempfile
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 from sentiscope.messages import CN
 
-_MIGRATION_V1 = """
-CREATE TABLE IF NOT EXISTS runs (
-    run_id TEXT PRIMARY KEY,
-    symbol TEXT NOT NULL,
-    symbol_name TEXT,
-    mode TEXT,
-    source_run_id TEXT,
-    status TEXT,
-    cutoff TEXT,
-    clock TEXT,
-    config_json TEXT,
-    meta_json TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
 
-CREATE TABLE IF NOT EXISTS collection_pages (
-    run_id TEXT NOT NULL,
-    symbol TEXT NOT NULL,
-    page INTEGER NOT NULL,
-    received INTEGER,
-    new_count INTEGER,
-    kept INTEGER,
-    oldest TEXT,
-    newest TEXT,
-    max_page INTEGER,
-    collected_at TEXT NOT NULL,
-    PRIMARY KEY (run_id, symbol, page)
-);
+SCHEMA_VERSION = 1
+BUSINESS_TABLES = frozenset({
+    'stocks', 'comments', 'annotations', 'trading_calendar', 'market_daily',
+    'analysis_runs', 'daily_reviews', 'period_reviews', 'research_evidence',
+})
+SCHEMA_PATH = Path(__file__).with_name('schema.sql')
 
-CREATE TABLE IF NOT EXISTS raw_posts (
-    run_id TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT 'xueqiu',
-    symbol TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    post_id TEXT NOT NULL,
-    reply_id TEXT NOT NULL DEFAULT '',
-    root_id TEXT,
-    parent_id TEXT,
-    container_id TEXT,
-    depth INTEGER,
-    title TEXT,
-    text TEXT,
-    published_at TEXT,
-    observed_at TEXT,
-    author_key TEXT,
-    like_count INTEGER,
-    reply_count INTEGER,
-    retweet_count INTEGER,
-    fav_count INTEGER,
-    url TEXT,
-    page INTEGER,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, source, symbol, kind, post_id, reply_id)
-);
+_SENTIMENT_TO_DB = {
+    '积极': 'positive', '消极': 'negative', '中性': 'neutral',
+    '混合': 'mixed', '无法判断': 'unclear', '无关': 'unrelated',
+}
+_EXPECTATION_TO_DB = {'涨': 'up', '跌': 'down', '平': 'flat', '混合': 'mixed', '无': 'none'}
+_BEHAVIOR_TO_DB = {
+    '买入': 'buy', '加仓': 'add', '卖出': 'sell', '减仓': 'reduce',
+    '持有': 'hold', '观望': 'wait', '无': 'none',
+}
+_BEHAVIOR_TIME_TO_DB = {
+    '当前': 'current', '历史': 'historical', '计划': 'planned',
+    '条件': 'conditional', '时间不明': 'unknown', '无': 'none',
+}
+_SENTIMENT_FROM_DB = {value: key for key, value in _SENTIMENT_TO_DB.items()}
+_EXPECTATION_FROM_DB = {value: key for key, value in _EXPECTATION_TO_DB.items()}
+_BEHAVIOR_FROM_DB = {value: key for key, value in _BEHAVIOR_TO_DB.items()}
+_BEHAVIOR_TIME_FROM_DB = {value: key for key, value in _BEHAVIOR_TIME_TO_DB.items()}
 
-CREATE INDEX IF NOT EXISTS idx_raw_posts_symbol_time
-    ON raw_posts(run_id, symbol, published_at);
-CREATE INDEX IF NOT EXISTS idx_raw_posts_root
-    ON raw_posts(run_id, root_id);
 
-CREATE TABLE IF NOT EXISTS thread_checkpoints (
-    run_id TEXT NOT NULL,
-    root_id TEXT NOT NULL,
-    expected INTEGER,
-    pages INTEGER NOT NULL DEFAULT 0,
-    count INTEGER NOT NULL DEFAULT 0,
-    next_cursor TEXT,
-    done INTEGER NOT NULL DEFAULT 0,
-    filtered INTEGER NOT NULL DEFAULT 0,
-    mismatch INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (run_id, root_id)
-);
-
--- Legacy sentiment cache tables preserved for full backwards compatibility.
-CREATE TABLE IF NOT EXISTS messages (
-    run TEXT,
-    uid TEXT,
-    raw TEXT,
-    PRIMARY KEY (run, uid)
-);
-
-CREATE TABLE IF NOT EXISTS labels (
-    uid TEXT,
-    hash TEXT,
-    result TEXT,
-    PRIMARY KEY (uid, hash)
-);
-
-CREATE TABLE IF NOT EXISTS report_meta (
-    run_id TEXT PRIMARY KEY,
-    report_schema TEXT,
-    template_version TEXT,
-    code TEXT NOT NULL,
-    name TEXT,
-    market TEXT,
-    ts TEXT,
-    posts INTEGER NOT NULL DEFAULT 0,
-    replies INTEGER NOT NULL DEFAULT 0,
-    flags INTEGER NOT NULL DEFAULT 0,
-    logged INTEGER NOT NULL DEFAULT 0,
-    model_json TEXT NOT NULL,
-    coverage_json TEXT NOT NULL,
-    limits_json TEXT NOT NULL,
-    extra_json TEXT,
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS report_summary (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    scope TEXT NOT NULL,
-    day TEXT NOT NULL,
-    delta REAL,
-    total INTEGER NOT NULL,
-    positive INTEGER NOT NULL,
-    negative INTEGER NOT NULL,
-    neutral INTEGER NOT NULL,
-    mixed INTEGER NOT NULL,
-    unknown INTEGER NOT NULL,
-    unrelated INTEGER NOT NULL,
-    pending INTEGER NOT NULL,
-    identified INTEGER NOT NULL,
-    scored INTEGER NOT NULL,
-    coverage REAL,
-    score_coverage REAL,
-    S REAL,
-    variance REAL,
-    expressed INTEGER NOT NULL DEFAULT 0,
-    ts_code TEXT,
-    close REAL,
-    pct_chg REAL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS report_daily_signals (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    symbol TEXT NOT NULL,
-    scope TEXT NOT NULL,
-    day TEXT NOT NULL,
-    total INTEGER NOT NULL,
-    scored INTEGER NOT NULL,
-    S REAL,
-    E_n INTEGER,
-    E REAL,
-    B_n INTEGER,
-    B REAL,
-    close REAL,
-    pct_chg REAL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS report_actions (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    action TEXT NOT NULL,
-    action_time TEXT NOT NULL,
-    count INTEGER NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS report_audit (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    uid TEXT,
-    message_id TEXT NOT NULL,
-    root_id TEXT,
-    parent_id TEXT,
-    message_type TEXT,
-    published_at TEXT,
-    sentiment TEXT,
-    evidence TEXT,
-    action TEXT,
-    action_time TEXT,
-    action_flag TEXT,
-    action_candidate TEXT,
-    candidate_quote TEXT,
-    action_quote TEXT,
-    price TEXT,
-    price_quote TEXT,
-    reason TEXT,
-    text TEXT,
-    url TEXT,
-    is_truncated INTEGER,
-    signs_json TEXT,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE INDEX IF NOT EXISTS idx_report_audit_day
-    ON report_audit(run_id, published_at);
-
-CREATE TABLE IF NOT EXISTS report_joint (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    day TEXT,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS report_author_sensitivity (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    day TEXT,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS study_manifests (
-    run_id TEXT PRIMARY KEY,
-    snapshot_id TEXT,
-    symbol TEXT,
-    mode TEXT,
-    status TEXT,
-    agent_status TEXT,
-    agent_error TEXT,
-    pricing_note TEXT,
-    error_title TEXT,
-    error TEXT,
-    market_warning TEXT,
-    empty_reason TEXT,
-    manifest_json TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS study_windows (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    window_id TEXT,
-    kind TEXT,
-    trade_date TEXT,
-    start TEXT,
-    end TEXT,
-    total INTEGER,
-    scored INTEGER,
-    S REAL,
-    E REAL,
-    B REAL,
-    close REAL,
-    pct_chg REAL,
-    is_complete INTEGER,
-    coverage_status TEXT,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS study_events (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    event_id TEXT NOT NULL,
-    symbol TEXT,
-    window_id TEXT,
-    trade_date TEXT,
-    kind TEXT,
-    eligibility TEXT,
-    selection TEXT,
-    review_required INTEGER,
-    question TEXT,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS study_evidence (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    event_id TEXT NOT NULL,
-    evidence_id TEXT NOT NULL,
-    uid TEXT,
-    sentiment TEXT,
-    price TEXT,
-    action TEXT,
-    action_time TEXT,
-    category TEXT,
-    text TEXT,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS study_outcomes (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    event_id TEXT,
-    snapshot_id TEXT,
-    horizon INTEGER,
-    status TEXT,
-    asset_return REAL,
-    market_return REAL,
-    excess_return REAL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS research_tables (
-    run_id TEXT NOT NULL,
-    table_name TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (run_id, table_name, seq)
-);
-
-CREATE INDEX IF NOT EXISTS idx_research_tables_lookup
-    ON research_tables(run_id, table_name);
-"""
-
-_MIGRATION_V2 = """
-CREATE TABLE IF NOT EXISTS canonical_messages (
-    source TEXT NOT NULL DEFAULT 'xueqiu',
-    symbol TEXT NOT NULL,
-    namespace TEXT NOT NULL,
-    message_id TEXT NOT NULL,
-    uid TEXT NOT NULL,
-    root_id TEXT,
-    parent_id TEXT,
-    container_id TEXT,
-    depth INTEGER,
-    message_type TEXT,
-    published_at TEXT,
-    first_observed_at TEXT NOT NULL,
-    last_observed_at TEXT NOT NULL,
-    author_key TEXT,
-    followers_count INTEGER,
-    verified INTEGER,
-    official_marker TEXT,
-    like_count INTEGER,
-    reply_count INTEGER,
-    retweet_count INTEGER,
-    fav_count INTEGER,
-    text TEXT,
-    content_hash TEXT NOT NULL,
-    url TEXT,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (source, symbol, namespace, message_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_canonical_symbol_time
-    ON canonical_messages(symbol, published_at);
-CREATE INDEX IF NOT EXISTS idx_canonical_root
-    ON canonical_messages(symbol, root_id);
-
-CREATE TABLE IF NOT EXISTS canonical_thread_state (
-    source TEXT NOT NULL DEFAULT 'xueqiu',
-    symbol TEXT NOT NULL,
-    root_id TEXT NOT NULL,
-    expected INTEGER,
-    pages INTEGER NOT NULL DEFAULT 0,
-    count INTEGER NOT NULL DEFAULT 0,
-    next_cursor TEXT,
-    done INTEGER NOT NULL DEFAULT 0,
-    filtered INTEGER NOT NULL DEFAULT 0,
-    mismatch INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (source, symbol, root_id)
-);
-
-CREATE TABLE IF NOT EXISTS market_bars_cache (
-    provider TEXT NOT NULL,
-    target TEXT NOT NULL,
-    ts_code TEXT NOT NULL,
-    api TEXT NOT NULL,
-    trade_date TEXT NOT NULL,
-    open REAL,
-    high REAL,
-    low REAL,
-    close REAL,
-    pre_close REAL,
-    pct_chg REAL,
-    vol REAL,
-    amount REAL,
-    fetched_at TEXT NOT NULL,
-    version TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (provider, target, ts_code, api, trade_date)
-);
-
-CREATE INDEX IF NOT EXISTS idx_market_bars_lookup
-    ON market_bars_cache(target, ts_code, trade_date);
-
-CREATE TABLE IF NOT EXISTS market_intraday_cache (
-    provider TEXT NOT NULL,
-    target TEXT NOT NULL,
-    ts_code TEXT NOT NULL,
-    trade_date TEXT NOT NULL,
-    session_half TEXT NOT NULL,
-    open REAL,
-    close REAL,
-    pct_chg REAL,
-    vol REAL,
-    amount REAL,
-    fetched_at TEXT NOT NULL,
-    version TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (provider, target, ts_code, trade_date, session_half)
-);
-
-CREATE TABLE IF NOT EXISTS market_calendar_cache (
-    provider TEXT NOT NULL,
-    exchange TEXT NOT NULL,
-    cal_date TEXT NOT NULL,
-    is_open INTEGER NOT NULL,
-    pretrade_date TEXT,
-    fetched_at TEXT NOT NULL,
-    version TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (provider, exchange, cal_date)
-);
-
-CREATE TABLE IF NOT EXISTS daily_agent_judgments (
-    snapshot_id TEXT NOT NULL,
-    symbol TEXT NOT NULL,
-    trade_date TEXT NOT NULL,
-    stage TEXT NOT NULL,
-    prompt_version TEXT NOT NULL,
-    model TEXT NOT NULL,
-    status TEXT NOT NULL,
-    trigger_reasons_json TEXT,
-    tool_trace_json TEXT,
-    finding_json TEXT,
-    tokens INTEGER NOT NULL DEFAULT 0,
-    http_calls INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (snapshot_id, symbol, trade_date, stage, prompt_version, model)
-);
-"""
-
-SCHEMA_VERSION = 2
-MIGRATIONS = (_MIGRATION_V1, _MIGRATION_V2)
+class LegacyDatabaseError(RuntimeError):
+    """Raised when a database does not use the new, empty-start schema."""
 
 
 def _now():
-    return datetime.now(CN).isoformat(timespec='seconds')
+    return _utc_iso(datetime.now(timezone.utc))
 
 
 def _is_memory(path):
@@ -452,17 +56,110 @@ def db_file(folder, name='sentiscope.db'):
     return Path(folder) / name
 
 
+def _parse_datetime(value):
+    if isinstance(value, datetime):
+        result = value
+    else:
+        raw = str(value).strip()
+        if raw.endswith('Z'):
+            raw = raw[:-1] + '+00:00'
+        try:
+            result = datetime.fromisoformat(raw)
+        except ValueError:
+            result = datetime.combine(date.fromisoformat(raw), time.min)
+    if result.tzinfo is None or result.utcoffset() is None:
+        result = result.replace(tzinfo=CN)
+    return result
+
+
+def _utc_iso(value):
+    result = _parse_datetime(value).astimezone(timezone.utc)
+    return result.isoformat(timespec='microseconds').replace('+00:00', 'Z')
+
+
+def _local_iso(value):
+    if not value:
+        return None
+    result = _parse_datetime(value).astimezone(CN)
+    precision = 'microseconds' if result.microsecond else 'seconds'
+    return result.isoformat(timespec=precision)
+
+
+def _normal_date(value):
+    if isinstance(value, datetime):
+        return value.astimezone(CN).date().isoformat() if value.tzinfo else value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    raw = str(value).strip()
+    if len(raw) == 8 and raw.isdigit():
+        return datetime.strptime(raw, '%Y%m%d').date().isoformat()
+    return date.fromisoformat(raw[:10]).isoformat()
+
+
+def _json_safe(value):
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, set):
+        return sorted((_json_safe(item) for item in value), key=str)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, (str, int, bool)) or value is None:
+        return value
+    return str(value)
+
+
+def _dumps(value, *, sort_keys=False):
+    return json.dumps(_json_safe(value), ensure_ascii=False, allow_nan=False,
+                      sort_keys=sort_keys, separators=(',', ':'))
+
+
+def _sha256_text(value):
+    return hashlib.sha256(str(value).encode('utf8')).hexdigest()
+
+
+def _sha256_json(value):
+    return _sha256_text(_dumps(value, sort_keys=True))
+
+
+def _schema_table_names(conn):
+    return frozenset(row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"))
+
+
 def apply_migrations(conn):
-    version = conn.execute('PRAGMA user_version').fetchone()[0]
-    for idx, sql in enumerate(MIGRATIONS, start=1):
-        if version < idx:
-            with conn:
-                conn.executescript(sql)
-                conn.execute(f'PRAGMA user_version = {idx}')
+    """Initialize the new schema once and reject databases from the old layout."""
+    version = int(conn.execute('PRAGMA user_version').fetchone()[0])
+    tables = _schema_table_names(conn)
+    if version == SCHEMA_VERSION:
+        if tables != BUSINESS_TABLES:
+            raise LegacyDatabaseError(
+                'SQLite 表结构与九表设计不一致，请删除该旧数据库后重新运行。'
+            )
+        return
+    if version != 0 or tables:
+        raise LegacyDatabaseError(
+            '发现旧版 SQLite 数据库。本版本不迁移历史结构，请删除旧库后从空库重跑。'
+        )
+    if not SCHEMA_PATH.is_file():
+        raise FileNotFoundError(f'缺少数据库结构文件 {SCHEMA_PATH}')
+    script = SCHEMA_PATH.read_text(encoding='utf8')
+    conn.executescript(
+        'BEGIN IMMEDIATE;\n' + script +
+        f'\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;'
+    )
+    actual = _schema_table_names(conn)
+    if actual != BUSINESS_TABLES:
+        raise RuntimeError(f'九表初始化不完整：{sorted(actual)}')
 
 
 def open_db(path):
-    """Open a SQLite connection configured with WAL, foreign keys, and schema migrations."""
+    """Open a fresh-schema SQLite database with WAL and enforced foreign keys."""
     target = str(path)
     if not _is_memory(target):
         Path(target).parent.mkdir(parents=True, exist_ok=True)
@@ -473,7 +170,11 @@ def open_db(path):
     if not _is_memory(target):
         conn.execute('PRAGMA journal_mode = WAL')
         conn.execute('PRAGMA synchronous = NORMAL')
-    apply_migrations(conn)
+    try:
+        apply_migrations(conn)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -486,754 +187,1222 @@ def connect_db(path):
         conn.close()
 
 
-def _dumps(value):
-    return json.dumps(value, ensure_ascii=False)
+def _stock_key(symbol):
+    symbol = str(symbol or '').strip().upper()
+    match = re.fullmatch(r'(SH|SZ|BJ)(\d{6})', symbol)
+    if match:
+        exchange, code = match.groups()
+        return exchange, code, 'index' if code.startswith(('000', '399', '899')) else 'stock'
+    match = re.fullmatch(r'(\d{6})\.(SH|SZ|BJ)', symbol)
+    if match:
+        code, exchange = match.groups()
+        return _stock_key(exchange + code)
+    match = re.fullmatch(r'BK(\d{4})', symbol)
+    if match:
+        return 'BK', match.group(1), 'sector'
+    if re.fullmatch(r'\d{6}', symbol):
+        exchange = 'SH' if symbol.startswith(('5', '6', '9')) else 'BJ' if symbol.startswith(('4', '8')) else 'SZ'
+        return _stock_key(exchange + symbol)
+    raise ValueError(f'不支持的标的代码：{symbol}')
 
 
-def upsert_run(conn, run_id, symbol, *, symbol_name=None, mode=None, source_run_id=None,
-               status=None, cutoff=None, clock=None, config=None, meta=None):
-    now = _now()
+def _stock_symbol(exchange, code):
+    return f'{exchange}{code}'
+
+
+def _calendar_exchange(value):
+    return {
+        'SH': 'SH', 'SSE': 'SH', 'XSHG': 'SH',
+        'SZ': 'SZ', 'SZSE': 'SZ', 'XSHE': 'SZ',
+        'BJ': 'BJ', 'BSE': 'BJ', 'XBSE': 'BJ',
+    }.get(str(value or '').upper())
+
+
+def _ensure_stock(conn, symbol, name=None):
+    exchange, code, asset_type = _stock_key(symbol)
+    clean_name = str(name or '').strip() or str(symbol).upper()
     conn.execute(
-        """INSERT INTO runs(run_id, symbol, symbol_name, mode, source_run_id, status,
-                            cutoff, clock, config_json, meta_json, created_at, updated_at)
-           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(run_id) DO UPDATE SET
-               symbol=excluded.symbol,
-               symbol_name=COALESCE(excluded.symbol_name, runs.symbol_name),
-               mode=COALESCE(excluded.mode, runs.mode),
-               source_run_id=COALESCE(excluded.source_run_id, runs.source_run_id),
-               status=COALESCE(excluded.status, runs.status),
-               cutoff=COALESCE(excluded.cutoff, runs.cutoff),
-               clock=COALESCE(excluded.clock, runs.clock),
-               config_json=COALESCE(excluded.config_json, runs.config_json),
-               meta_json=COALESCE(excluded.meta_json, runs.meta_json),
-               updated_at=excluded.updated_at""",
-        (run_id, symbol, symbol_name, mode, source_run_id, status, cutoff, clock,
-         _dumps(config) if config is not None else None,
-         _dumps(meta) if meta is not None else None, now, now),
+        """INSERT INTO stocks(exchange,code,name,asset_type) VALUES(?,?,?,?)
+           ON CONFLICT(exchange,code,asset_type) DO UPDATE SET
+             name=CASE WHEN excluded.name IN (excluded.code, excluded.exchange || excluded.code)
+                       THEN stocks.name ELSE excluded.name END""",
+        (exchange, code, clean_name, asset_type),
     )
+    row = conn.execute(
+        'SELECT stock_id FROM stocks WHERE exchange=? AND code=? AND asset_type=?',
+        (exchange, code, asset_type),
+    ).fetchone()
+    return int(row['stock_id'])
+
+
+def _run_dates(start_date=None, end_date=None, dates=()):
+    values = []
+    for value in (start_date, end_date, *dates):
+        if value:
+            try:
+                values.append(_normal_date(value))
+            except (TypeError, ValueError):
+                continue
+    today = datetime.now(CN).date().isoformat()
+    if not values:
+        return today, today
+    return min(values), max(values)
+
+
+def _relative_output_dir(db_path, output_dir=None):
+    if output_dir is None:
+        return '.'
+    output = Path(output_dir)
+    if not output.is_absolute():
+        return output.as_posix() or '.'
+    try:
+        return os.path.relpath(output.resolve(), Path(db_path).parent.resolve()).replace('\\', '/') or '.'
+    except (OSError, ValueError):
+        return output.name or '.'
+
+
+def begin_analysis_run(db_path, symbol, *, config=None, start_date=None, end_date=None,
+                       output_dir=None, name=None):
+    """Reserve an increasing run id before work starts so late completions cannot win."""
+    config = _json_safe(config or {})
+    start, end = _run_dates(start_date, end_date)
+    profile_id = _sha256_json(config)
+    with connect_db(db_path) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        stock_id = _ensure_stock(conn, symbol, name)
+        cursor = conn.execute(
+            """INSERT INTO analysis_runs(
+                   stock_id,profile_id,start_date,end_date,status,started_at_utc,
+                   finished_at_utc,output_dir,config_json)
+               VALUES(?,?,?,?,'running',?,NULL,?,?)""",
+            (stock_id, profile_id, start, end, _now(),
+             _relative_output_dir(db_path, output_dir), _dumps(config)),
+        )
+        run_id = int(cursor.lastrowid)
+        conn.commit()
+    return run_id
+
+
+def finish_analysis_run(db_path, run_id, status='failed'):
+    if status not in ('published', 'failed', 'cancelled', 'superseded'):
+        raise ValueError('终态无效')
+    with connect_db(db_path) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        conn.execute(
+            """UPDATE analysis_runs SET status=?,finished_at_utc=?
+               WHERE run_id=? AND status IN ('running','ready')""",
+            (status, _now(), int(run_id)),
+        )
+        conn.commit()
+
+
+def _row_symbol(row):
+    return str(row.get('symbol') or row.get('target') or '').upper()
+
+
+def _message_fields(row):
+    symbol = _row_symbol(row)
+    msg_type = str(row.get('message_type') or row.get('kind') or 'post').lower()
+    scope = 'post' if msg_type == 'post' else 'reply'
+    message_id = str(row.get('message_id') or row.get('reply_id') or row.get('id')
+                     or row.get('post_id') or row.get('root_id') or '')
+    if not symbol or not message_id:
+        raise ValueError('comments 缺少 symbol 或 message_id')
+    source = str(row.get('source') or 'xueqiu').strip()
+    if not source:
+        raise ValueError('comments 缺少来源')
+    root = row.get('root_id')
+    if root in (None, '') and scope == 'post':
+        root = message_id
+    parent = row.get('parent_id')
+    if parent in (None, '', 0, '0', -1, '-1'):
+        parent = row.get('in_reply_to_comment_id')
+    if parent in (None, '', 0, '0', -1, '-1'):
+        parent = None
+    published = row.get('published_at') or row.get('time_cn')
+    if not published:
+        raise ValueError(f'comments 缺少发布时间：{symbol}/{message_id}')
+    observed = row.get('observed_at') or row.get('last_observed_at') or _now()
+    first_seen = row.get('first_observed_at') or observed
+    last_seen = row.get('last_observed_at') or observed
+    body = row.get('text')
+    if body is None:
+        title = str(row.get('title') or '').strip()
+        body = str(row.get('description') or '')
+        body = (title + '\n' + body).strip() if title else body
+    body = str(body or '')
+    excluded = {
+        'source', 'symbol', 'symbol_name', 'message_id', 'id', 'reply_id', 'post_id',
+        'root_id', 'parent_id', 'in_reply_to_comment_id', 'container_id',
+        'message_type', 'kind', 'published_at', 'time_cn', 'observed_at',
+        'first_observed_at', 'last_observed_at', 'text', 'description', 'url',
+        'author_key', 'sentiment', 'evidence', 'action', 'action_time', 'action_quote',
+        'price', 'price_quote', 'rules', 'input_hash', 'label_hash', 'labeled_at',
+        'model', 'namespace', 'reason', 'label_status',
+    }
+    features = {key: value for key, value in row.items() if key not in excluded}
+    return dict(
+        symbol=symbol, name=row.get('symbol_name'), source=source, scope=scope,
+        external_id=message_id, parent_external_id=None if parent is None else str(parent),
+        root_external_id=None if root in (None, '') else str(root), body=body,
+        body_sha256=_sha256_text(body), source_url=row.get('url'),
+        published_at_utc=_utc_iso(published), first_seen_at_utc=_utc_iso(first_seen),
+        last_seen_at_utc=_utc_iso(last_seen), author_key=row.get('author_key'),
+        features_json=_dumps(features), message_type=msg_type,
+    )
+
+
+def canonical_content_hash(row):
+    """Return a full SHA-256 over text and thread links."""
+    raw = '|'.join((str(row.get('text') or ''),
+                    str(row.get('parent_id') or row.get('in_reply_to_comment_id') or ''),
+                    str(row.get('container_id') or '')))
+    return _sha256_text(raw)
+
+
+def _upsert_messages(conn, rows):
+    rows = list(rows)
+    if not rows:
+        return 0, 0
+    records = []
+    existing = set()
+    seen = set()
+    for row in rows:
+        record = _message_fields(row)
+        stock_id = _ensure_stock(conn, record['symbol'], record['name'])
+        key = (stock_id, record['source'], record['scope'], record['external_id'])
+        if key not in seen:
+            hit = conn.execute(
+                'SELECT 1 FROM comments WHERE stock_id=? AND source=? AND scope=? AND external_id=?',
+                key,
+            ).fetchone()
+            if hit:
+                existing.add(key)
+            seen.add(key)
+        records.append((key, record))
+    inserted = 0
+    counted = set()
+    for key, record in records:
+        if key not in existing and key not in counted:
+            inserted += 1
+            counted.add(key)
+        stock_id = key[0]
+        conn.execute(
+            """INSERT INTO comments(
+                   stock_id,source,scope,external_id,parent_external_id,root_external_id,
+                   body,body_sha256,source_url,published_at_utc,first_seen_at_utc,
+                   last_seen_at_utc,author_key,features_json)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(stock_id,source,scope,external_id) DO UPDATE SET
+                   parent_external_id=COALESCE(excluded.parent_external_id,comments.parent_external_id),
+                   root_external_id=COALESCE(excluded.root_external_id,comments.root_external_id),
+                   body=excluded.body,body_sha256=excluded.body_sha256,
+                   source_url=COALESCE(excluded.source_url,comments.source_url),
+                   published_at_utc=excluded.published_at_utc,
+                   first_seen_at_utc=MIN(comments.first_seen_at_utc,excluded.first_seen_at_utc),
+                   last_seen_at_utc=MAX(comments.last_seen_at_utc,excluded.last_seen_at_utc),
+                   author_key=COALESCE(excluded.author_key,comments.author_key),
+                   features_json=excluded.features_json""",
+            (stock_id, record['source'], record['scope'], record['external_id'],
+             record['parent_external_id'], record['root_external_id'], record['body'],
+             record['body_sha256'], record['source_url'], record['published_at_utc'],
+             record['first_seen_at_utc'], record['last_seen_at_utc'], record['author_key'],
+             record['features_json']),
+        )
+    return len(rows), inserted
+
+
+def upsert_canonical_messages(db_path, rows):
+    """Upsert current comments by stock/source/scope/platform id."""
+    if isinstance(db_path, sqlite3.Connection):
+        return _upsert_messages(db_path, rows)
+    with connect_db(db_path) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        result = _upsert_messages(conn, rows)
+        conn.commit()
+    return result
+
+
+def _namespace_scope(namespace):
+    return 'post' if namespace == 'post' else 'reply'
+
+
+def load_canonical_messages(db_path, *, symbol=None, root_id=None, namespace=None, cutoff=None):
+    if not Path(db_path).exists():
+        return []
+    clauses, params = [], []
+    if symbol is not None:
+        exchange, code, asset_type = _stock_key(symbol)
+        clauses.append('s.exchange=? AND s.code=? AND s.asset_type=?')
+        params.extend((exchange, code, asset_type))
+    if root_id is not None:
+        clauses.append('c.root_external_id=?')
+        params.append(str(root_id))
+    if namespace is not None:
+        clauses.append('c.scope=?')
+        params.append(_namespace_scope(namespace))
+    if cutoff is not None:
+        clauses.append('c.first_seen_at_utc<=?')
+        params.append(_utc_iso(cutoff))
+    where = ('WHERE ' + ' AND '.join(clauses)) if clauses else ''
+    with connect_db(db_path) as conn:
+        rows = conn.execute(
+            f"""SELECT c.*,s.exchange,s.code,s.name,s.asset_type
+                FROM comments c JOIN stocks s ON s.stock_id=c.stock_id
+                {where} ORDER BY c.published_at_utc,c.comment_id""", params,
+        ).fetchall()
+    output = []
+    for row in rows:
+        extras = json.loads(row['features_json'])
+        symbol_value = _stock_symbol(row['exchange'], row['code'])
+        item = dict(extras)
+        item.update(
+            source=row['source'], symbol=symbol_value, symbol_name=row['name'],
+            message_id=row['external_id'], root_id=row['root_external_id'],
+            parent_id=row['parent_external_id'], message_type=extras.get('message_type') or
+            ('post' if row['scope'] == 'post' else 'reply'), text=row['body'],
+            published_at=_local_iso(row['published_at_utc']),
+            observed_at=_local_iso(row['first_seen_at_utc']),
+            first_observed_at=_local_iso(row['first_seen_at_utc']),
+            last_observed_at=_local_iso(row['last_seen_at_utc']),
+            author_key=row['author_key'], url=row['source_url'],
+        )
+        item.setdefault('namespace', 'post' if row['scope'] == 'post' else 'comment')
+        item.setdefault('id', row['external_id'] if row['scope'] == 'post' else None)
+        item.setdefault('reply_id', row['external_id'] if row['scope'] == 'reply' else None)
+        item.setdefault('time_cn', item['published_at'])
+        output.append(item)
+    return output
+
+
+def load_collection_rows(db_path, *, symbol=None, kind=None, run_id=None, root_id=None):
+    rows = load_canonical_messages(db_path, symbol=symbol, root_id=root_id)
+    if kind is None:
+        return rows
+    if kind == 'post':
+        return [row for row in rows if row.get('message_type') == 'post']
+    if kind in ('reply', 'comment'):
+        return [row for row in rows if row.get('message_type') != 'post']
+    return [row for row in rows if row.get('message_type') == kind]
 
 
 def save_collection_rows(folder, code, rows, *, run_id='default', kind='post', source='xueqiu',
                          db_name='sentiscope.db'):
-    if not rows:
-        return 0
-    with connect_db(db_file(folder, db_name)) as conn, conn:
-        upsert_run(conn, run_id, code, mode='collect', status='running')
-        inserted = 0
-        for row in rows:
-            src = row.get('source', source)
-            sym = row.get('symbol', code)
-            row_kind = row.get('message_type') or row.get('kind') or kind
-            post_id = str(row.get('root_id') or row.get('post_id') or row.get('requested_post_id')
-                          or row.get('id') or row.get('message_id') or '')
-            reply_id = str(row.get('reply_id') or (
-                row.get('message_id') if row_kind != 'post' else ''
-            ) or '')
-            if not post_id:
-                raise ValueError('raw_posts 缺少主帖 ID')
-            cur = conn.execute(
-                """INSERT OR REPLACE INTO raw_posts(
-                       run_id, source, symbol, kind, post_id, reply_id, root_id, parent_id,
-                       container_id, depth, title, text, published_at, observed_at, author_key,
-                       like_count, reply_count, retweet_count, fav_count, url, page, payload_json)
-                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    run_id, src, sym, row_kind, post_id, reply_id,
-                    str(row.get('root_id')) if row.get('root_id') is not None else post_id,
-                    str(row.get('parent_id') or row.get('in_reply_to_comment_id'))
-                    if (row.get('parent_id') or row.get('in_reply_to_comment_id')) is not None else None,
-                    str(row.get('container_id')) if row.get('container_id') is not None else None,
-                    row.get('depth'),
-                    row.get('title'),
-                    row.get('text'),
-                    row.get('published_at') or row.get('time_cn'),
-                    row.get('observed_at'),
-                    row.get('author_key'),
-                    row.get('like_count'),
-                    row.get('reply_count'),
-                    row.get('retweet_count'),
-                    row.get('fav_count'),
-                    row.get('url'),
-                    row.get('page'),
-                    _dumps(row),
-                ),
+    normalized = []
+    for row in rows:
+        item = dict(row)
+        item.setdefault('symbol', code)
+        item.setdefault('source', source)
+        if not item.get('message_type'):
+            item['message_type'] = 'post' if kind == 'post' else kind
+        if not item.get('message_id'):
+            item['message_id'] = str(item.get('reply_id') or item.get('id') or
+                                     item.get('post_id') or item.get('root_id') or '')
+        if item.get('message_type') == 'post':
+            item.setdefault('root_id', item['message_id'])
+        if not item.get('published_at'):
+            item['published_at'] = item.get('time_cn')
+        normalized.append(item)
+    return _upsert_path(db_file(folder, db_name), normalized)[1]
+
+
+def _upsert_path(path, rows):
+    with connect_db(path) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        result = _upsert_messages(conn, rows)
+        conn.commit()
+    return result
+
+
+def _thread_state_path(db_path):
+    path = Path(db_path)
+    if str(db_path) == ':memory:':
+        return None
+    return path.with_name(path.stem + '.threads.json')
+
+
+def load_canonical_thread_state(db_path, symbol, root_id, *, source='xueqiu'):
+    path = _thread_state_path(db_path)
+    if path is None or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text('utf8'))
+        state = data.get(f'{source}|{str(symbol).upper()}|{root_id}')
+    except (OSError, ValueError, TypeError):
+        return None
+    if not state:
+        return None
+    result = dict(state)
+    result['done'] = bool(result.get('done'))
+    result['filtered'] = bool(result.get('filtered'))
+    result['mismatch'] = bool(result.get('mismatch'))
+    cursor = result.get('next')
+    if cursor is not None and str(cursor).isdigit():
+        result['next'] = int(cursor)
+    return result
+
+
+def save_canonical_thread_state(db_path, symbol, root_id, info, *, source='xueqiu'):
+    path = _thread_state_path(db_path)
+    if path is None:
+        return
+    try:
+        data = json.loads(path.read_text('utf8')) if path.exists() else {}
+    except (OSError, ValueError, TypeError):
+        data = {}
+    data[f'{source}|{str(symbol).upper()}|{root_id}'] = _json_safe(dict(info, updated_at=_now()))
+    _atomic_json(path, data)
+
+
+def _profile_id(config):
+    return _sha256_json(config)
+
+
+def _annotation_identity(label):
+    return _sha256_text(f"{label['rules']}\n{label['model']}")
+
+
+def load_annotation(conn, row, item, *, model=None, rules=None, rules_for_model=None):
+    """Load only the current complete annotation for the same body and input."""
+    fields = _message_fields(row)
+    exchange, code, asset_type = _stock_key(fields['symbol'])
+    stock = conn.execute(
+        'SELECT stock_id FROM stocks WHERE exchange=? AND code=? AND asset_type=?',
+        (exchange, code, asset_type),
+    ).fetchone()
+    if stock is None:
+        return None
+    comment = conn.execute(
+        """SELECT comment_id,body_sha256 FROM comments
+           WHERE stock_id=? AND source=? AND scope=? AND external_id=?""",
+        (stock['stock_id'], fields['source'], fields['scope'], fields['external_id']),
+    ).fetchone()
+    if comment is None:
+        return None
+    hit = conn.execute('SELECT * FROM annotations WHERE comment_id=?',
+                       (comment['comment_id'],)).fetchone()
+    if hit is None or hit['body_sha256'] != fields['body_sha256']:
+        return None
+    if model is not None and hit['model'] != model:
+        return None
+    candidate_rules = rules if rules is not None and hit['model'] == model else None
+    if candidate_rules is None and rules_for_model is not None:
+        candidate_rules = rules_for_model(hit['model'])
+    if candidate_rules is None:
+        return None
+    material = candidate_rules + json.dumps(item, ensure_ascii=False)
+    input_sha = _sha256_text(material)
+    if (hit['input_sha256'] != input_sha
+            or hit['profile_id'] != _annotation_identity({'rules': candidate_rules, 'model': hit['model']})):
+        return None
+    try:
+        sentiment = _SENTIMENT_FROM_DB[hit['sentiment']]
+        expectation = _EXPECTATION_FROM_DB[hit['expectation']]
+        behavior = _BEHAVIOR_FROM_DB[hit['behavior']]
+        behavior_time = _BEHAVIOR_TIME_FROM_DB[hit['behavior_time']]
+    except KeyError:
+        return None
+    return dict(
+        symbol=fields['symbol'], namespace='post' if fields['scope'] == 'post' else 'comment',
+        message_id=fields['external_id'], model=hit['model'], rules=candidate_rules,
+        input_hash=hashlib.sha256(material.encode('utf8')).hexdigest()[:24],
+        sentiment=sentiment, evidence=hit['s_quote'] or '', price=expectation,
+        price_quote=hit['e_quote'] or '', action=behavior,
+        action_time=behavior_time,
+        action_quote=hit['b_quote'] or '', labeled_at=_local_iso(hit['labeled_at_utc']),
+    )
+
+
+def save_annotation(conn, row, item, label):
+    """Persist a complete validated S/E/B result, never a pending placeholder."""
+    required = ('symbol', 'message_id', 'model', 'rules', 'sentiment', 'price',
+                'action', 'action_time')
+    if (not isinstance(label, dict) or any(not label.get(key) for key in required)
+            or label.get('sentiment') == '待处理'):
+        return False
+    fields = _message_fields(row)
+    exchange, code, asset_type = _stock_key(fields['symbol'])
+    stock = conn.execute(
+        'SELECT stock_id FROM stocks WHERE exchange=? AND code=? AND asset_type=?',
+        (exchange, code, asset_type),
+    ).fetchone()
+    if stock is None:
+        _upsert_messages(conn, [row])
+        stock = conn.execute(
+            'SELECT stock_id FROM stocks WHERE exchange=? AND code=? AND asset_type=?',
+            (exchange, code, asset_type),
+        ).fetchone()
+    comment = conn.execute(
+        """SELECT comment_id,body_sha256 FROM comments
+           WHERE stock_id=? AND source=? AND scope=? AND external_id=?""",
+        (stock['stock_id'], fields['source'], fields['scope'], fields['external_id']),
+    ).fetchone()
+    if comment is None:
+        _upsert_messages(conn, [row])
+        comment = conn.execute(
+            """SELECT comment_id,body_sha256 FROM comments
+               WHERE stock_id=? AND source=? AND scope=? AND external_id=?""",
+            (stock['stock_id'], fields['source'], fields['scope'], fields['external_id']),
+        ).fetchone()
+    if not comment or comment['body_sha256'] != fields['body_sha256']:
+        return False
+    try:
+        sentiment = _SENTIMENT_TO_DB[label['sentiment']]
+        expectation = _EXPECTATION_TO_DB[label['price']]
+        behavior = _BEHAVIOR_TO_DB[label['action']]
+        behavior_time = _BEHAVIOR_TIME_TO_DB[label['action_time']]
+    except KeyError:
+        return False
+    material = label['rules'] + json.dumps(item, ensure_ascii=False)
+    input_sha = _sha256_text(material)
+    labeled_at = _utc_iso(label.get('labeled_at') or _now())
+    conn.execute(
+        """INSERT INTO annotations(
+               comment_id,profile_id,body_sha256,input_sha256,model,labeled_at_utc,
+               sentiment,expectation,behavior,behavior_time,s_quote,e_quote,b_quote)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(comment_id) DO UPDATE SET
+               profile_id=excluded.profile_id,body_sha256=excluded.body_sha256,
+               input_sha256=excluded.input_sha256,model=excluded.model,
+               labeled_at_utc=excluded.labeled_at_utc,sentiment=excluded.sentiment,
+               expectation=excluded.expectation,behavior=excluded.behavior,
+               behavior_time=excluded.behavior_time,s_quote=excluded.s_quote,
+               e_quote=excluded.e_quote,b_quote=excluded.b_quote""",
+        (comment['comment_id'], _annotation_identity(label), fields['body_sha256'], input_sha,
+         label['model'], labeled_at, sentiment, expectation, behavior, behavior_time,
+         label.get('evidence') or None, label.get('price_quote') or None,
+         label.get('action_quote') or None),
+    )
+    return True
+
+
+def _market_symbol_from_row(row, fallback=None):
+    value = row.get('target') or row.get('symbol') or fallback
+    if value:
+        try:
+            _stock_key(value)
+            return str(value).upper()
+        except ValueError:
+            pass
+    ts_code = str(row.get('ts_code') or '')
+    match = re.fullmatch(r'(\d{6})\.(SH|SZ|BJ)', ts_code.upper())
+    if match:
+        code, exchange = match.groups()
+        return exchange + code
+    return None
+
+
+def _save_market_bar(conn, symbol, row, provider='market'):
+    try:
+        trade_date = _normal_date(row.get('date') or row.get('trade_date'))
+    except (TypeError, ValueError):
+        return False
+    state = str(row.get('state') or '').lower()
+    if state == 'suspended' or row.get('suspended') is True:
+        state, close, pct_chg = 'suspended', None, None
+    else:
+        close = row.get('close')
+        pct_chg = row.get('pct_chg')
+        if close is None or float(close) <= 0:
+            return False
+        state = 'traded'
+    source = str(row.get('source') or row.get('provider') or provider or 'market')
+    basis = str(row.get('price_basis') or 'unadjusted')
+    observed = _utc_iso(row.get('fetched_at') or row.get('observed_at') or _now())
+    stock_id = _ensure_stock(conn, symbol, row.get('name'))
+    values = (
+        stock_id, trade_date, state, source, observed, basis,
+        row.get('open'), row.get('high'), row.get('low'), close,
+        row.get('pre_close'), pct_chg,
+        row.get('volume') if row.get('volume') is not None else row.get('vol'),
+        row.get('amount'),
+    )
+    conn.execute(
+        """INSERT INTO market_daily(
+               stock_id,trade_date,state,source,observed_at_utc,price_basis,
+               open,high,low,close,pre_close,pct_chg,volume,amount)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(stock_id,trade_date) DO UPDATE SET
+               state=excluded.state,source=excluded.source,
+               observed_at_utc=excluded.observed_at_utc,open=excluded.open,
+               high=excluded.high,low=excluded.low,close=excluded.close,
+               pre_close=excluded.pre_close,pct_chg=excluded.pct_chg,
+               volume=excluded.volume,amount=excluded.amount
+           WHERE excluded.price_basis=market_daily.price_basis
+             AND excluded.observed_at_utc>market_daily.observed_at_utc""",
+        values,
+    )
+    return True
+
+
+def _persist_market_dataset(conn, market_data, symbol):
+    if not isinstance(market_data, dict):
+        return
+    groups = []
+    for row in [*(market_data.get('history') or []), *(market_data.get('bars') or [])]:
+        groups.append((row.get('target') or symbol, row, row.get('provider') or 'market'))
+    for role, item in (market_data.get('benchmarks') or {}).items():
+        if not isinstance(item, dict):
+            continue
+        fallback = item.get('symbol') or _market_symbol_from_row(item)
+        for row in [*(item.get('history') or []), *(item.get('bars') or [])]:
+            groups.append((row.get('target') or fallback, row,
+                           row.get('provider') or item.get('source') or 'market'))
+    for role, values in (market_data.get('optional') or {}).items():
+        for row in values or []:
+            groups.append((row.get('target') or _market_symbol_from_row(row), row,
+                           row.get('provider') or 'market'))
+    seen = set()
+    for fallback, row, provider in groups:
+        market_symbol = _market_symbol_from_row(row, fallback)
+        if not market_symbol:
+            continue
+        stamp = (market_symbol, str(row.get('date') or row.get('trade_date') or ''),
+                 str(row.get('api') or row.get('price_basis') or ''))
+        if stamp in seen:
+            continue
+        seen.add(stamp)
+        _save_market_bar(conn, market_symbol, row, provider)
+    for row in market_data.get('calendar') or []:
+        exchange = _calendar_exchange(row.get('exchange'))
+        if exchange is None:
+            continue
+        try:
+            session_date = _normal_date(row.get('session_date') or row.get('trade_date') or row.get('cal_date'))
+        except (TypeError, ValueError):
+            continue
+        source = str(row.get('source') or row.get('provider') or market_data.get('calendar_source') or 'market')
+        refreshed = _utc_iso(row.get('fetched_at') or row.get('refreshed_at') or _now())
+        conn.execute(
+            """INSERT INTO trading_calendar(exchange,session_date,is_open,source,refreshed_at_utc)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(exchange,session_date) DO UPDATE SET
+                 is_open=excluded.is_open,source=excluded.source,
+                 refreshed_at_utc=excluded.refreshed_at_utc
+               WHERE excluded.refreshed_at_utc>trading_calendar.refreshed_at_utc""",
+            (exchange, session_date, int(row.get('is_open') in (1, True, '1')), source, refreshed),
+        )
+
+
+def _store_report_annotations(conn, messages):
+    messages = list(messages or [])
+    if not messages:
+        return
+    from sentiscope.analysis.sentiment import uid, payload, validate_label_pair
+    lookup = {uid(row): row for row in messages}
+    _upsert_messages(conn, messages)
+    for row in messages:
+        key = uid(row)
+        if row.get('sentiment') in (None, '待处理'):
+            continue
+        if not validate_label_pair(row, row, lookup):
+            continue
+        item = payload(row, lookup)
+        save_annotation(conn, row, item, row)
+
+
+def _market_rows_for_day(market_data, symbol, trade_date):
+    rows = []
+    if not isinstance(market_data, dict):
+        return rows
+    for row in [*(market_data.get('history') or []), *(market_data.get('bars') or [])]:
+        if _market_symbol_from_row(row, symbol) == symbol and _normal_date(row.get('date') or row.get('trade_date')) == trade_date:
+            rows.append(row)
+    return rows
+
+
+def _market_state(cycle, market_data, symbol, trade_date):
+    rows = _market_rows_for_day(market_data, symbol, trade_date)
+    if any(str(row.get('state') or '').lower() == 'suspended' or row.get('suspended') is True for row in rows):
+        return 'suspended'
+    if any(row.get('close') is not None and float(row['close']) > 0 for row in rows):
+        return 'available'
+    if cycle.get('close') is not None or cycle.get('pct_chg') is not None:
+        return 'available'
+    return 'missing'
+
+
+def _finding_for_day(day, cycle, market_state, event_by_date):
+    total = int(cycle.get('total') or 0)
+    if total == 0:
+        return 'no_discussion'
+    if market_state == 'missing' and day and day.get('status') == 'missing_price':
+        return 'blocked_by_market'
+    pricing = (day or {}).get('pricing') or {}
+    research = (day or {}).get('research') or {}
+    direction = research.get('direction') or pricing.get('judgment')
+    if direction in ('possible_underpricing', 'possible_overpricing', 'explained', 'insufficient'):
+        return direction
+    summary = (day or {}).get('final') or {}
+    if summary and not summary.get('needs_research'):
+        return 'not_needed'
+    events = event_by_date.get(cycle.get('trade_date'), [])
+    if events and all(event.get('eligibility') in ('blocked_by_market', 'blocked') for event in events):
+        return 'blocked_by_market'
+    if events and not day:
+        return 'insufficient'
+    if not events and not day:
+        return 'not_needed'
+    return 'insufficient'
+
+
+def _daily_review_input_sha(study, profile_id, cycle, day, market_state):
+    manifest = (study or {}).get('manifest') or {}
+    return _sha256_json(dict(
+        snapshot_id=manifest.get('snapshot_id'), input_hash=manifest.get('input_hash'),
+        profile_id=profile_id, cycle=cycle, day=day, market_state=market_state,
+    ))
+
+
+def _calendar_dates(conn, stock_id, start, end):
+    row = conn.execute('SELECT exchange FROM stocks WHERE stock_id=?', (stock_id,)).fetchone()
+    if not row or row['exchange'] not in ('SH', 'SZ', 'BJ'):
+        return None
+    values = conn.execute(
+        """SELECT session_date,is_open FROM trading_calendar
+           WHERE exchange=? AND session_date BETWEEN ? AND ? ORDER BY session_date""",
+        (row['exchange'], start, end),
+    ).fetchall()
+    if not values:
+        return None
+    return [item['session_date'] for item in values if item['is_open']]
+
+
+def _comment_id_for_uid(conn, stock_id, uid_value):
+    match = re.fullmatch(r'([A-Z0-9]+):/(post|comment)/(.+)', str(uid_value or ''))
+    if not match:
+        return None
+    symbol, namespace, external_id = match.groups()
+    exchange, code, asset_type = _stock_key(symbol)
+    row = conn.execute(
+        """SELECT c.comment_id FROM comments c JOIN stocks s ON s.stock_id=c.stock_id
+           WHERE s.exchange=? AND s.code=? AND s.asset_type=? AND c.stock_id=?
+             AND c.scope=? AND c.external_id=?""",
+        (exchange, code, asset_type, stock_id, _namespace_scope(namespace), external_id),
+    ).fetchone()
+    return int(row['comment_id']) if row else None
+
+
+def _insert_evidence(conn, run_id, stock_id, trade_date, evidence_key, kind, source,
+                     quote, *, comment_id=None, source_url=None, source_time=None,
+                     observed=None, context=None):
+    if not quote or not str(quote).strip():
+        return False
+    observed_utc = _utc_iso(observed or _now())
+    source_utc = _utc_iso(source_time) if source_time else None
+    if source_utc and source_utc > observed_utc:
+        observed_utc = source_utc
+    conn.execute(
+        """INSERT OR IGNORE INTO research_evidence(
+               run_id,stock_id,trade_date,evidence_key,kind,comment_id,source,source_url,
+               source_time_utc,observed_at_utc,quote,review_context_json)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (run_id, stock_id, trade_date, str(evidence_key), kind, comment_id, str(source or 'unknown'),
+         source_url, source_utc, observed_utc, str(quote).strip(), _dumps(context or {})),
+    )
+    return conn.execute('SELECT changes()').fetchone()[0] > 0
+
+
+def _persist_day_evidence(conn, *, run_id, stock_id, trade_date, study, day, cycle,
+                          market_data, symbol):
+    windows = {row.get('window_id'): row for row in (study.get('windows') or study.get('time_series') or [])}
+    events = {row.get('event_id'): row for row in study.get('events') or []}
+    event_dates = {event_id: event.get('trade_date') or
+                   (windows.get(event.get('window_id')) or {}).get('trade_date')
+                   for event_id, event in events.items()}
+    local_map = {}
+    for record in study.get('local') or []:
+        local_map[(record.get('event_id'), record.get('evidence_id'))] = record
+    for record in (day or {}).get('local') or []:
+        local_map[(record.get('event_id'), record.get('evidence_id'))] = record
+
+    evidence_items = list(study.get('evidence') or [])
+    for event in study.get('events') or []:
+        evidence_items.extend(event.get('evidence') or [])
+    evidence_items.extend((day or {}).get('evidence') or [])
+    for item in evidence_items:
+        item_day = item.get('trade_date') or event_dates.get(item.get('event_id'))
+        if not item_day and item.get('window_id'):
+            item_day = (windows.get(item.get('window_id')) or {}).get('trade_date')
+        if item_day != trade_date:
+            continue
+        evidence_key = item.get('evidence_id') or item.get('evidence_key') or item.get('id')
+        if not evidence_key:
+            continue
+        local = local_map.get((item.get('event_id'), evidence_key)) or {}
+        uid_value = item.get('uid') or local.get('uid')
+        comment_id = _comment_id_for_uid(conn, stock_id, uid_value) if uid_value else None
+        if comment_id is not None:
+            quote = item.get('text') or item.get('quote') or local.get('text')
+            _insert_evidence(
+                conn, run_id, stock_id, trade_date, evidence_key, 'comment',
+                item.get('source') or 'xueqiu', quote, comment_id=comment_id,
+                source_url=item.get('source_url') or item.get('url') or local.get('url'),
+                source_time=item.get('published_at') or item.get('source_time') or local.get('published_at'),
+                observed=item.get('observed_at') or item.get('collected_at') or _now(),
+                context={'event_id': item.get('event_id'), 'category': item.get('category')},
             )
-            inserted += cur.rowcount
-        return inserted
+        elif item.get('kind') == 'news' and (item.get('source_url') or item.get('url')):
+            _insert_evidence(
+                conn, run_id, stock_id, trade_date, evidence_key, 'news',
+                item.get('source') or 'news', item.get('excerpt') or item.get('quote') or item.get('title'),
+                source_url=item.get('source_url') or item.get('url'),
+                source_time=item.get('published_at'), observed=item.get('observed_at') or _now(),
+                context={'event_id': item.get('event_id'), 'title': item.get('title')},
+            )
 
+    sources = (day or {}).get('news_sources') or {}
+    cited_news = set()
+    for branch in ((day or {}).get('news_analysis') or {}, (day or {}).get('pricing') or {}):
+        cited_news.update(branch.get('news_ids') or [])
+    for item in sources.get('items') or []:
+        evidence_key = item.get('news_id') or item.get('evidence_id')
+        source_url = item.get('url') or item.get('source_url')
+        if not evidence_key or not source_url or (cited_news and evidence_key not in cited_news):
+            continue
+        _insert_evidence(
+            conn, run_id, stock_id, trade_date, evidence_key, 'news',
+            item.get('source') or 'news', item.get('excerpt') or item.get('title'),
+            source_url=source_url, source_time=item.get('published_at'),
+            observed=item.get('observed_at') or item.get('collected_at') or _now(),
+            context={'title': item.get('title'), 'news_id': evidence_key},
+        )
 
-def save_collection_page(folder, code, page_info, *, run_id='default', db_name='sentiscope.db'):
-    with connect_db(db_file(folder, db_name)) as conn, conn:
-        conn.execute(
-            """INSERT OR REPLACE INTO collection_pages(
-                   run_id, symbol, page, received, new_count, kept, oldest, newest, max_page, collected_at)
-               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                run_id, code, int(page_info['page']), page_info.get('received'),
-                page_info.get('new'), page_info.get('kept'), page_info.get('oldest'),
-                page_info.get('newest'), page_info.get('maxPage'), _now(),
-            ),
+    for index, bar in enumerate(_market_rows_for_day(market_data, symbol, trade_date), 1):
+        quote = f"收盘={bar.get('close')}；涨跌幅={bar.get('pct_chg')}%"
+        _insert_evidence(
+            conn, run_id, stock_id, trade_date,
+            f'MARKET-{trade_date}-{index}', 'market',
+            bar.get('source') or bar.get('provider') or bar.get('api') or 'market_daily', quote,
+            source_time=bar.get('date') or trade_date,
+            observed=bar.get('fetched_at') or bar.get('observed_at') or _now(),
+            context={'price_basis': bar.get('price_basis') or bar.get('api')},
         )
 
 
-def load_collection_rows(db_path, *, symbol=None, kind=None, run_id=None, root_id=None):
-    if not Path(db_path).exists():
-        return []
-    clauses, params = [], []
-    if run_id is not None:
-        clauses.append('run_id = ?')
-        params.append(run_id)
-    if symbol is not None:
-        clauses.append('symbol = ?')
-        params.append(symbol)
-    if kind is not None:
-        clauses.append('kind = ?')
-        params.append(kind)
-    if root_id is not None:
-        clauses.append('root_id = ?')
-        params.append(str(root_id))
-    where = ('WHERE ' + ' AND '.join(clauses)) if clauses else ''
-    with connect_db(db_path) as conn:
-        rows = conn.execute(
-            f'SELECT payload_json FROM raw_posts {where} ORDER BY rowid ASC', params
-        ).fetchall()
-    return [json.loads(r['payload_json']) for r in rows]
-
-
-def save_thread_checkpoint(db_path, run_id, root_id, info):
-    with connect_db(db_path) as conn, conn:
+def _publish_daily_reviews(conn, *, run_id, stock_id, profile_id, symbol, study, market_data):
+    if not isinstance(study, dict) or study.get('status') in ('error', 'failed'):
+        return 0, 0
+    windows = list(study.get('windows') or study.get('time_series') or [])
+    cycles = [row for row in windows if row.get('kind') == 'cycle' and row.get('trade_date')]
+    daily = {row.get('trade_date'): row for row in study.get('daily_judgments') or []}
+    event_by_date = {}
+    for event in study.get('events') or []:
+        event_day = event.get('trade_date')
+        if not event_day and event.get('window_id'):
+            event_day = next((w.get('trade_date') for w in windows
+                              if w.get('window_id') == event.get('window_id')), None)
+        if event_day:
+            event_by_date.setdefault(event_day, []).append(event)
+    published, candidates = 0, 0
+    for cycle in cycles:
+        if (cycle.get('is_complete') is False or
+                cycle.get('coverage_status') in ('partial', 'gap')):
+            continue
+        trade_date = _normal_date(cycle['trade_date'])
+        day = daily.get(trade_date)
+        market_state = _market_state(cycle, market_data, symbol, trade_date)
+        total = max(0, int(cycle.get('total') or 0))
+        s_n = max(0, min(total, int(cycle.get('scored') or 0)))
+        e_n = max(0, min(total, int(cycle.get('E_n') or 0)))
+        if e_n == 0:
+            e_n = min(total, sum(int(cycle.get(key) or 0) for key in ('price_up', 'price_down', 'price_flat')))
+        b_n = max(0, min(total, int(cycle.get('B_n') or 0)))
+        if b_n == 0:
+            b_n = min(total, sum(int(cycle.get(key) or 0) for key in ('buy', 'add', 'sell', 'reduce')))
+        finding = _finding_for_day(day, cycle, market_state, event_by_date)
+        initial = (day or {}).get('final') or {'status': (day or {}).get('status', 'not_run')}
+        onsite = dict(status=(day or {}).get('stages', {}).get('local', {}).get('status', 'not_run'),
+                      finding=(day or {}).get('local_analysis'),
+                      evidence=(day or {}).get('evidence') or [])
+        offsite = dict(status=(day or {}).get('stages', {}).get('news', {}).get('status', 'not_run'),
+                       finding=(day or {}).get('news_analysis'),
+                       sources=(day or {}).get('news_sources') or {})
+        synthesis = dict(status=(day or {}).get('status', 'facts_only'),
+                         finding=(day or {}).get('pricing'),
+                         research=(day or {}).get('research'),
+                         tool_trace=(day or {}).get('tool_trace') or [])
+        input_sha = _daily_review_input_sha(study, profile_id, cycle, day, market_state)
+        candidates += 1
+        before = conn.total_changes
         conn.execute(
-            """INSERT OR REPLACE INTO thread_checkpoints(
-                   run_id, root_id, expected, pages, count, next_cursor, done, filtered, mismatch, updated_at)
-               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                run_id, str(root_id), info.get('expected'), info.get('pages', 0),
-                info.get('count', 0),
-                None if info.get('next') is None else str(info.get('next')),
-                int(bool(info.get('done'))),
-                int(bool(info.get('filtered'))),
-                int(bool(info.get('mismatch'))),
-                _now(),
-            ),
+            """INSERT INTO daily_reviews(
+                   stock_id,trade_date,run_id,profile_id,input_sha256,published_at_utc,
+                   post_n,s_n,s,e_n,e,b_n,b,market_state,finding,
+                   initial_json,onsite_json,offsite_json,synthesis_json)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(stock_id,trade_date) DO UPDATE SET
+                   run_id=excluded.run_id,profile_id=excluded.profile_id,
+                   input_sha256=excluded.input_sha256,published_at_utc=excluded.published_at_utc,
+                   post_n=excluded.post_n,s_n=excluded.s_n,s=excluded.s,
+                   e_n=excluded.e_n,e=excluded.e,b_n=excluded.b_n,b=excluded.b,
+                   market_state=excluded.market_state,finding=excluded.finding,
+                   initial_json=excluded.initial_json,onsite_json=excluded.onsite_json,
+                   offsite_json=excluded.offsite_json,synthesis_json=excluded.synthesis_json
+               WHERE excluded.run_id>daily_reviews.run_id
+                 AND (excluded.market_state<>'missing' OR daily_reviews.market_state='missing')""",
+            (stock_id, trade_date, run_id, profile_id, input_sha, _now(), total, s_n,
+             cycle.get('S') if s_n else None, e_n, cycle.get('E') if e_n else None,
+             b_n, cycle.get('B') if b_n else None, market_state, finding,
+             _dumps(initial), _dumps(onsite), _dumps(offsite), _dumps(synthesis)),
         )
+        if conn.total_changes > before:
+            published += 1
+            _persist_day_evidence(conn, run_id=run_id, stock_id=stock_id,
+                                  trade_date=trade_date, study=study, day=day,
+                                  cycle=cycle, market_data=market_data, symbol=symbol)
+    return published, candidates
+
+
+def _publish_period_review(conn, *, run_id, stock_id, profile_id, symbol, study, market_data):
+    period = (study or {}).get('period')
+    if not isinstance(period, dict) or period.get('status') not in ('complete', 'cached'):
+        return False
+    finding = period.get('finding')
+    if not isinstance(finding, dict):
+        return False
+    days = sorted({_normal_date(row.get('date') or row.get('trade_date'))
+                   for row in period.get('days') or [] if row.get('date') or row.get('trade_date')})
+    start = _normal_date(period.get('start') or (days[0] if days else None)) if (period.get('start') or days) else None
+    end = _normal_date(period.get('end') or (days[-1] if days else None)) if (period.get('end') or days) else None
+    if not start or not end or not days or start > end:
+        return False
+    exchange, _, _ = _stock_key(symbol)
+    if exchange not in ('SH', 'SZ', 'BJ'):
+        return False
+    calendar = _calendar_dates(conn, stock_id, start, end)
+    if calendar is None or calendar != days:
+        return False
+    placeholders = ','.join('?' for _ in days)
+    rows = conn.execute(
+        f"""SELECT trade_date,run_id,input_sha256,profile_id FROM daily_reviews
+            WHERE stock_id=? AND profile_id=? AND trade_date IN ({placeholders})
+            ORDER BY trade_date""",
+        (stock_id, profile_id, *days),
+    ).fetchall()
+    if [row['trade_date'] for row in rows] != days:
+        return False
+    windows = {row.get('trade_date'): row for row in (study.get('windows') or study.get('time_series') or [])
+               if row.get('kind') == 'cycle' and row.get('trade_date')}
+    daily = {row.get('trade_date'): row for row in study.get('daily_judgments') or []}
+    for row in rows:
+        cycle = windows.get(row['trade_date'])
+        if (cycle is None or cycle.get('is_complete') is False
+                or cycle.get('coverage_status') in ('partial', 'gap')):
+            return False
+        market_state = _market_state(cycle, market_data, symbol, row['trade_date'])
+        expected = _daily_review_input_sha(study, profile_id, cycle,
+                                           daily.get(row['trade_date']), market_state)
+        if row['input_sha256'] != expected:
+            return False
+    basis = [dict(trade_date=row['trade_date'], run_id=row['run_id'],
+                  input_sha256=row['input_sha256'], profile_id=row['profile_id']) for row in rows]
+    basis_json = _dumps(basis, sort_keys=True)
+    basis_hash = _sha256_text(basis_json)
+    model = str(period.get('model') or '')
+    if not model:
+        return False
+    cursor = conn.execute(
+        """INSERT INTO period_reviews(
+               stock_id,start_date,end_date,run_id,profile_id,basis_sha256,basis_json,
+               conclusion_json,model,published_at_utc)
+           VALUES(?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(stock_id,start_date,end_date) DO UPDATE SET
+               run_id=excluded.run_id,profile_id=excluded.profile_id,
+               basis_sha256=excluded.basis_sha256,basis_json=excluded.basis_json,
+               conclusion_json=excluded.conclusion_json,model=excluded.model,
+               published_at_utc=excluded.published_at_utc
+           WHERE excluded.run_id>period_reviews.run_id""",
+        (stock_id, start, end, run_id, profile_id, basis_hash, basis_json,
+         _dumps(dict(status=period.get('status'), finding=finding,
+                     counts=period.get('counts'), input_hash=period.get('input_hash'))),
+         model, _now()),
+    )
+    return cursor.rowcount > 0
+
+
+def _safe_run_key(run_id):
+    value = str(run_id or 'default')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', value):
+        raise ValueError('报告 run_id 格式无效')
+    return value
+
+
+def _report_bundle_path(db_path, run_id='default', report_dir=None):
+    key = _safe_run_key(run_id)
+    base = Path(report_dir) if report_dir is not None else Path(db_path).parent
+    return base / '.sentiscope' / 'reports' / f'{key}.json'
+
+
+def _atomic_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix='.ss-', suffix='.tmp', dir=path.parent)
+    os.close(fd)
+    temp = Path(name)
+    try:
+        temp.write_text(_dumps(value, sort_keys=True), encoding='utf8')
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _report_dates(summary_rows, daily_signals, audit_rows):
+    dates = []
+    for row in [*summary_rows, *daily_signals, *audit_rows]:
+        value = row.get('day') or row.get('published_at')
+        if value and str(value)[:10] not in ('全期', ''):
+            try:
+                dates.append(_normal_date(value))
+            except (TypeError, ValueError):
+                pass
+    return _run_dates(dates=dates)
 
 
 def save_report_bundle(db_path, *, run_id='default', payload=None, summary_rows=(),
                        daily_signals=(), actions=(), audit_rows=(), joint_rows=(),
-                       author_rows=(), study=None):
-    """Persist all report tables and study artifacts atomically in SQLite."""
-    payload = payload or {}
+                       author_rows=(), study=None, messages=(), market_data=None,
+                       analysis_run_id=None, config=None, report_dir=None):
+    """Publish normalized research to the nine tables and keep rebuildable report JSON on disk."""
+    payload = dict(payload or {})
+    study = study if study is not None else payload.get('study')
     code = payload.get('code') or (study or {}).get('manifest', {}).get('symbol') or ''
-    with connect_db(db_path) as conn, conn:
-        upsert_run(conn, run_id, code, symbol_name=payload.get('name'), mode='report', status='ready')
-        for table_name in (
-            'report_meta', 'report_summary', 'report_daily_signals', 'report_actions',
-            'report_audit', 'report_joint', 'report_author_sensitivity',
-            'study_manifests', 'study_windows', 'study_events', 'study_evidence', 'study_outcomes',
-        ):
-            conn.execute(f'DELETE FROM {table_name} WHERE run_id = ?', (run_id,))
-
-        extra = {
-            k: v for k, v in payload.items()
-            if k not in (
-                'report_schema', 'template_version', 'code', 'name', 'market', 'ts',
-                'posts', 'replies', 'flags', 'logged', 'model', 'coverage', 'limits',
-                'overall', 'days', 'post_summary', 'post_days', 'messages',
-                'author_comparisons', 'study',
-            )
-        }
-        conn.execute(
-            """INSERT INTO report_meta(
-                   run_id, report_schema, template_version, code, name, market, ts,
-                   posts, replies, flags, logged, model_json, coverage_json,
-                   limits_json, extra_json, created_at)
-               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                run_id, payload.get('report_schema'), payload.get('template_version'),
-                code, payload.get('name'), payload.get('market'), payload.get('ts'),
-                int(payload.get('posts') or 0), int(payload.get('replies') or 0),
-                int(payload.get('flags') or 0), int(bool(payload.get('logged'))),
-                _dumps(payload.get('model') or []),
-                _dumps(payload.get('coverage') or {}),
-                _dumps(payload.get('limits') or {}),
-                _dumps(extra), _now(),
-            ),
-        )
-
-        for seq, row in enumerate(summary_rows):
-            conn.execute(
-                """INSERT INTO report_summary(
-                       run_id, seq, scope, day, delta, total, positive, negative, neutral,
-                       mixed, unknown, unrelated, pending, identified, scored, coverage,
-                       score_coverage, S, variance, expressed, ts_code, close, pct_chg, payload_json)
-                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    run_id, seq, row['scope'], row['day'], row.get('delta'),
-                    row['total'], row['positive'], row['negative'], row['neutral'],
-                    row['mixed'], row['unknown'], row['unrelated'], row['pending'],
-                    row['identified'], row['scored'], row.get('coverage'),
-                    row.get('score_coverage'), row.get('S'), row.get('variance'),
-                    row.get('expressed', 0), row.get('ts_code'), row.get('close'),
-                    row.get('pct_chg'), _dumps(row),
-                ),
-            )
-
-        for seq, row in enumerate(daily_signals):
-            conn.execute(
-                """INSERT INTO report_daily_signals(
-                       run_id, seq, symbol, scope, day, total, scored, S, E_n, E,
-                       B_n, B, close, pct_chg, payload_json)
-                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    run_id, seq, row.get('symbol', code), row.get('scope', '全部'),
-                    row['day'], row['total'], row['scored'], row.get('S'),
-                    row.get('E_n'), row.get('E'), row.get('B_n'), row.get('B'),
-                    row.get('close'), row.get('pct_chg'), _dumps(row),
-                ),
-            )
-
-        for seq, row in enumerate(actions):
-            conn.execute(
-                'INSERT INTO report_actions(run_id, seq, action, action_time, count) VALUES(?, ?, ?, ?, ?)',
-                (run_id, seq, row['action'], row['time'], row['count']),
-            )
-
-        for seq, row in enumerate(audit_rows):
-            conn.execute(
-                """INSERT INTO report_audit(
-                       run_id, seq, uid, message_id, root_id, parent_id, message_type,
-                       published_at, sentiment, evidence, action, action_time, action_flag,
-                       action_candidate, candidate_quote, action_quote, price, price_quote,
-                       reason, text, url, is_truncated, signs_json, payload_json)
-                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    run_id, seq, row.get('uid'), str(row.get('message_id') or ''),
-                    row.get('root_id'), row.get('parent_id'), row.get('message_type'),
-                    row.get('published_at'), row.get('sentiment'), row.get('evidence'),
-                    row.get('action'), row.get('action_time'), row.get('action_flag'),
-                    row.get('action_candidate'), row.get('candidate_quote'),
-                    row.get('action_quote'), row.get('price'), row.get('price_quote'),
-                    row.get('reason'), row.get('text'), row.get('url'),
-                    None if row.get('is_truncated') is None else int(bool(row.get('is_truncated'))),
-                    _dumps(row.get('signs')) if 'signs' in row else None,
-                    _dumps(row),
-                ),
-            )
-
-        for seq, row in enumerate(joint_rows):
-            conn.execute(
-                'INSERT INTO report_joint(run_id, seq, day, payload_json) VALUES(?, ?, ?, ?)',
-                (run_id, seq, row.get('day'), _dumps(row)),
-            )
-
-        for seq, row in enumerate(author_rows):
-            conn.execute(
-                'INSERT INTO report_author_sensitivity(run_id, seq, day, payload_json) VALUES(?, ?, ?, ?)',
-                (run_id, seq, row.get('day'), _dumps(row)),
-            )
-
-        if study is not None:
-            manifest = dict(study.get('manifest') or {})
-            if study.get('period') is not None:
-                manifest['_period'] = study['period']
-            if study.get('daily_agent_status') is not None:
-                manifest['_daily_agent_status'] = study.get('daily_agent_status')
-            conn.execute(
-                """INSERT INTO study_manifests(
-                       run_id, snapshot_id, symbol, mode, status, agent_status,
-                       agent_error, pricing_note, error_title, error, market_warning,
-                       empty_reason, manifest_json)
-                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    run_id, manifest.get('snapshot_id'), manifest.get('symbol') or code,
-                    manifest.get('mode'), study.get('status'), study.get('agent_status'),
-                    study.get('agent_error'), study.get('pricing_note'),
-                    study.get('error_title'), study.get('error'),
-                    study.get('market_warning'), study.get('empty_reason'),
-                    _dumps(manifest),
-                ),
-            )
-            for seq, w in enumerate(study.get('time_series') or study.get('windows') or []):
-                conn.execute(
-                    """INSERT INTO study_windows(
-                           run_id, seq, window_id, kind, trade_date, start, end, total,
-                           scored, S, E, B, close, pct_chg, is_complete, coverage_status, payload_json)
-                       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        run_id, seq, w.get('window_id'), w.get('kind'), w.get('trade_date'),
-                        w.get('start'), w.get('end'), w.get('total'), w.get('scored'),
-                        w.get('S'), w.get('E'), w.get('B'), w.get('close'), w.get('pct_chg'),
-                        None if w.get('is_complete') is None else int(bool(w.get('is_complete'))),
-                        w.get('coverage_status'), _dumps(w),
-                    ),
-                )
-            ev_seq = 0
-            for seq, ev in enumerate(study.get('events') or []):
-                conn.execute(
-                    """INSERT INTO study_events(
-                           run_id, seq, event_id, symbol, window_id, trade_date, kind,
-                           eligibility, selection, review_required, question, payload_json)
-                       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        run_id, seq, ev.get('event_id') or '', ev.get('symbol') or code,
-                        ev.get('window_id'), ev.get('trade_date'), ev.get('kind'),
-                        ev.get('eligibility'), ev.get('selection'),
-                        int(bool(ev.get('review_required'))),
-                        ev.get('question') or ev.get('research_question'), _dumps(ev),
-                    ),
-                )
-                for item in ev.get('evidence') or []:
-                    conn.execute(
-                        """INSERT INTO study_evidence(
-                               run_id, seq, event_id, evidence_id, uid, sentiment, price,
-                               action, action_time, category, text, payload_json)
-                           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        (
-                            run_id, ev_seq, ev.get('event_id') or '',
-                            item.get('evidence_id') or '', item.get('uid'),
-                            item.get('sentiment'), item.get('price'), item.get('action'),
-                            item.get('action_time'), item.get('category'), item.get('text'),
-                            _dumps(item),
-                        ),
-                    )
-                    ev_seq += 1
-            for seq, outcome in enumerate(study.get('outcomes') or []):
-                conn.execute(
-                    """INSERT INTO study_outcomes(
-                           run_id, seq, event_id, snapshot_id, horizon, status,
-                           asset_return, market_return, excess_return, payload_json)
-                       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        run_id, seq, outcome.get('event_id'), outcome.get('snapshot_id'),
-                        outcome.get('horizon'), outcome.get('status'),
-                        outcome.get('asset_return'), outcome.get('market_return'),
-                        outcome.get('excess_return'), _dumps(outcome),
-                    ),
-                )
-            conn.execute(
-                'DELETE FROM research_tables WHERE run_id = ? AND table_name = ?',
-                (run_id, '_study_daily_judgments'),
-            )
-            for seq, dj in enumerate(study.get('daily_judgments') or []):
-                conn.execute(
-                    'INSERT INTO research_tables(run_id, table_name, seq, payload_json) VALUES(?, ?, ?, ?)',
-                    (run_id, '_study_daily_judgments', seq, _dumps(dj)),
-                )
-
-
-def load_report_payload(db_path, *, run_id='default'):
-    """Reconstruct the full report payload directly from SQLite tables."""
-    with connect_db(db_path) as conn:
-        meta = conn.execute('SELECT * FROM report_meta WHERE run_id = ?', (run_id,)).fetchone()
-        if meta is None:
-            raise ValueError(f'数据库中缺少报告元数据：{db_path} ({run_id})')
-        summary_rows = [
-            json.loads(r['payload_json']) for r in conn.execute(
-                'SELECT payload_json FROM report_summary WHERE run_id = ? ORDER BY seq ASC',
-                (run_id,),
-            ).fetchall()
-        ]
-        messages = [
-            json.loads(r['payload_json']) for r in conn.execute(
-                'SELECT payload_json FROM report_audit WHERE run_id = ? ORDER BY seq ASC',
-                (run_id,),
-            ).fetchall()
-        ]
-        authors = [
-            json.loads(r['payload_json']) for r in conn.execute(
-                'SELECT payload_json FROM report_author_sensitivity WHERE run_id = ? ORDER BY seq ASC',
-                (run_id,),
-            ).fetchall()
-        ]
-        s_meta = conn.execute('SELECT * FROM study_manifests WHERE run_id = ?', (run_id,)).fetchone()
-        study_page = None
-        if s_meta is not None:
-            windows = [
-                json.loads(r['payload_json']) for r in conn.execute(
-                    'SELECT payload_json FROM study_windows WHERE run_id = ? ORDER BY seq ASC',
-                    (run_id,),
-                ).fetchall()
-            ]
-            events = [
-                json.loads(r['payload_json']) for r in conn.execute(
-                    'SELECT payload_json FROM study_events WHERE run_id = ? ORDER BY seq ASC',
-                    (run_id,),
-                ).fetchall()
-            ]
-            outcomes = [
-                json.loads(r['payload_json']) for r in conn.execute(
-                    'SELECT payload_json FROM study_outcomes WHERE run_id = ? ORDER BY seq ASC',
-                    (run_id,),
-                ).fetchall()
-            ]
-            daily_judgments = [
-                json.loads(r['payload_json']) for r in conn.execute(
-                    'SELECT payload_json FROM research_tables WHERE run_id = ? AND table_name = ? ORDER BY seq ASC',
-                    (run_id, '_study_daily_judgments'),
-                ).fetchall()
-            ]
-            manifest_obj = json.loads(s_meta['manifest_json'])
-            period = manifest_obj.pop('_period', None)
-            daily_agent_status = manifest_obj.pop('_daily_agent_status', None)
-            study_page = dict(
-                status=s_meta['status'],
-                agent_status=s_meta['agent_status'],
-                agent_error=s_meta['agent_error'],
-                manifest=manifest_obj,
-                events=events,
-                time_series=windows,
-                outcomes=outcomes,
-                period=period, daily_judgments=daily_judgments,
-                daily_agent_status=daily_agent_status,
-                pricing_note=s_meta['pricing_note'],
-                error_title=s_meta['error_title'],
-                error=s_meta['error'],
-                market_warning=s_meta['market_warning'],
-            )
-            if s_meta['empty_reason']:
-                study_page['empty_reason'] = s_meta['empty_reason']
-
-    if summary_rows:
-        overall = summary_rows[0]
-    else:
-        from sentiscope.reporting.report import stats
-        overall = dict(scope='全部', day='全期', delta=None, **stats([]))
-    post_rows = [r for r in summary_rows if r['scope'] == '列表']
-    post_summary = next((r for r in post_rows if r['day'] == '全期'), None)
-    if post_summary is None:
-        from sentiscope.reporting.report import stats
-        post_summary = dict(scope='列表', day='全期', delta=None, **stats([]),
-                            ts_code=meta['ts'], close=None, pct_chg=None)
-    post_days = [r for r in post_rows if r['day'] != '全期']
-    extra = json.loads(meta['extra_json']) if meta['extra_json'] else {}
-    payload = dict(
-        report_schema=meta['report_schema'],
-        template_version=meta['template_version'],
-        code=meta['code'],
-        name=meta['name'],
-        market=meta['market'],
-        ts=meta['ts'],
-        posts=meta['posts'],
-        replies=meta['replies'],
-        flags=meta['flags'],
-        logged=bool(meta['logged']),
-        has_csv_files=bool(extra.pop('has_csv_files', False)),
-        model=json.loads(meta['model_json']),
-        overall=overall,
-        days=[r for r in summary_rows if r['scope'] == '全部' and r['day'] != '全期'],
-        post_summary=post_summary,
-        post_days=post_days,
-        coverage=json.loads(meta['coverage_json']),
-        limits=json.loads(meta['limits_json']),
-        messages=messages,
-        author_comparisons=authors,
-        study=study_page,
+    if not code:
+        raise ValueError('报告缺少标的代码')
+    summary_rows, daily_signals = list(summary_rows), list(daily_signals)
+    actions, audit_rows = list(actions), list(audit_rows)
+    joint_rows, author_rows = list(joint_rows), list(author_rows)
+    messages = list(messages or [])
+    start, end = _report_dates(summary_rows, daily_signals, audit_rows)
+    manifest = (study or {}).get('manifest') or {}
+    effective_config = dict(config or manifest.get('config') or {})
+    effective_config.update(
+        source=effective_config.get('source', 'xueqiu'),
+        study_schema=manifest.get('schema_version'),
+        research_path=manifest.get('research_path'),
+        mode=manifest.get('mode'),
+        annotation_models=sorted({str(row.get('model')) for row in messages if row.get('model')}),
+        annotation_rules=sorted({str(row.get('rules')) for row in messages if row.get('rules')}),
+        price_basis=effective_config.get('price_basis', 'unadjusted'),
     )
-    payload.update(extra)
-    return payload
+    profile_id = _profile_id(effective_config)
+    output_dir = Path(report_dir) if report_dir is not None else Path(db_path).parent
+    if analysis_run_id is None:
+        analysis_run_id = begin_analysis_run(
+            db_path, code, config=effective_config, start_date=start, end_date=end,
+            output_dir=output_dir, name=payload.get('name'),
+        )
+    analysis_run_id = int(analysis_run_id)
+    bundle = {
+        'schema': 1,
+        'analysis_run_id': analysis_run_id,
+        'payload': _json_safe(payload),
+        'tables': {
+            'summary': _json_safe(summary_rows), 'daily_signals': _json_safe(daily_signals),
+            'actions': _json_safe(actions), 'audit': _json_safe(audit_rows),
+            'joint': _json_safe(joint_rows), 'author_sensitivity': _json_safe(author_rows),
+        },
+    }
+    bundle_path = _report_bundle_path(db_path, run_id, report_dir)
+    previous_bundle = bundle_path.read_bytes() if bundle_path.exists() else None
+    _atomic_json(bundle_path, bundle)
+    try:
+        with connect_db(db_path) as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            run = conn.execute('SELECT * FROM analysis_runs WHERE run_id=?',
+                               (analysis_run_id,)).fetchone()
+            if run is None or run['status'] not in ('running', 'ready'):
+                raise ValueError('分析运行不存在或已经结束')
+            stock_id = _ensure_stock(conn, code, payload.get('name'))
+            conn.execute(
+                """UPDATE analysis_runs SET stock_id=?,profile_id=?,start_date=?,end_date=?,
+                       output_dir=?,config_json=?,status='ready'
+                   WHERE run_id=? AND status IN ('running','ready')""",
+                (stock_id, profile_id, start, end, _relative_output_dir(db_path, output_dir),
+                 _dumps(effective_config), analysis_run_id),
+            )
+            _store_report_annotations(conn, messages)
+            _persist_market_dataset(conn, market_data, code)
+            study_status = (study or {}).get('status')
+            if study_status not in ('error', 'failed'):
+                published, candidates = _publish_daily_reviews(
+                    conn, run_id=analysis_run_id, stock_id=stock_id, profile_id=profile_id,
+                    symbol=code, study=study or {}, market_data=market_data,
+                )
+                _publish_period_review(conn, run_id=analysis_run_id, stock_id=stock_id,
+                                       profile_id=profile_id, symbol=code, study=study or {},
+                                       market_data=market_data)
+                status = 'superseded' if candidates and published == 0 else 'published'
+            else:
+                status = 'failed'
+            conn.execute('UPDATE analysis_runs SET status=?,finished_at_utc=? WHERE run_id=?',
+                         (status, _now(), analysis_run_id))
+            conn.commit()
+    except Exception:
+        if previous_bundle is None:
+            bundle_path.unlink(missing_ok=True)
+        else:
+            fd, name = tempfile.mkstemp(prefix='.ss-restore-', suffix='.tmp', dir=bundle_path.parent)
+            os.close(fd)
+            restore = Path(name)
+            try:
+                restore.write_bytes(previous_bundle)
+                os.replace(restore, bundle_path)
+            finally:
+                restore.unlink(missing_ok=True)
+        raise
 
 
-def load_report_table(db_path, table_name, *, run_id='default'):
-    """Read a named report table (`summary`, `daily_signals`, `actions`, `audit`, `joint`, `author_sensitivity`)."""
-    with connect_db(db_path) as conn:
-        if table_name == 'actions':
-            rows = conn.execute(
-                'SELECT action, action_time AS time, count FROM report_actions WHERE run_id = ? ORDER BY seq ASC',
-                (run_id,),
-            ).fetchall()
-            return [dict(r) for r in rows]
-        sql_table = {
-            'summary': 'report_summary',
-            'daily_signals': 'report_daily_signals',
-            'audit': 'report_audit',
-            'joint': 'report_joint',
-            'author_sensitivity': 'report_author_sensitivity',
-        }.get(table_name)
-        if not sql_table:
-            raise ValueError(f'未知报告表：{table_name}')
-        rows = conn.execute(
-            f'SELECT payload_json FROM {sql_table} WHERE run_id = ? ORDER BY seq ASC',
-            (run_id,),
-        ).fetchall()
-        return [json.loads(r['payload_json']) for r in rows]
+def _load_report_bundle(db_path, run_id='default', report_dir=None):
+    path = _report_bundle_path(db_path, run_id, report_dir)
+    if path.is_file():
+        try:
+            obj = json.loads(path.read_text('utf8'))
+            if obj.get('schema') == 1 and isinstance(obj.get('payload'), dict):
+                return obj
+        except (OSError, ValueError, TypeError):
+            pass
+    html = Path(report_dir or Path(db_path).parent) / 'index.html'
+    if html.is_file():
+        from sentiscope.reporting.rebuild import extract_report_data
+        payload = extract_report_data(html)
+        if isinstance(payload, dict):
+            return {'schema': 1, 'payload': payload, 'tables': _derive_report_tables(payload)}
+    raise ValueError(f'运行目录缺少报告数据：{db_path} ({run_id})')
+
+
+def _derive_report_tables(payload):
+    summary = []
+    if payload.get('overall'):
+        summary.append(payload['overall'])
+    summary.extend(payload.get('days') or [])
+    if payload.get('post_summary'):
+        summary.append(payload['post_summary'])
+    summary.extend(payload.get('post_days') or [])
+    messages = payload.get('messages') or []
+    actions = {}
+    for row in messages:
+        key = (row.get('action') or '待处理', row.get('action_time') or '无')
+        actions[key] = actions.get(key, 0) + 1
+    action_rows = [dict(action=key[0], time=key[1], count=count)
+                   for key, count in sorted(actions.items(), key=lambda item: (-item[1], item[0]))]
+    try:
+        from sentiscope.analysis.timeline import joint
+        joint_rows = list(joint(dict(day=(row.get('published_at') or '')[:10], **row)
+                                for row in messages))
+    except (KeyError, TypeError, ValueError):
+        joint_rows = []
+    return {
+        'summary': summary,
+        'daily_signals': [row for row in (payload.get('days') or []) if row.get('day')],
+        'actions': action_rows,
+        'audit': messages,
+        'joint': joint_rows,
+        'author_sensitivity': payload.get('author_comparisons') or [],
+    }
+
+
+def load_report_payload(db_path, *, run_id='default', report_dir=None):
+    return _load_report_bundle(db_path, run_id, report_dir)['payload']
+
+
+def load_report_table(db_path, table_name, *, run_id='default', report_dir=None):
+    allowed = {'summary', 'daily_signals', 'actions', 'audit', 'joint', 'author_sensitivity'}
+    if table_name not in allowed:
+        raise ValueError(f'未知报告表：{table_name}')
+    bundle = _load_report_bundle(db_path, run_id, report_dir)
+    tables = bundle.get('tables') or _derive_report_tables(bundle['payload'])
+    return list(tables.get(table_name) or [])
+
+
+def _research_table_path(db_path, table_name, run_id='default'):
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', str(table_name)):
+        raise ValueError('研究表名称无效')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', str(run_id or 'default')):
+        raise ValueError('研究 run_id 无效')
+    return Path(db_path).parent / '.sentiscope' / 'research' / str(run_id or 'default') / f'{table_name}.jsonl'
+
+
+def _atomic_jsonl(path, rows):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix='.ss-', suffix='.tmp', dir=path.parent)
+    os.close(fd)
+    temp = Path(name)
+    try:
+        with temp.open('w', encoding='utf8', newline='') as stream:
+            for row in rows:
+                stream.write(_dumps(row) + '\n')
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def save_research_table(db_path, table_name, rows, *, run_id='default'):
     rows = list(rows)
-    with connect_db(db_path) as conn, conn:
-        conn.execute(
-            'DELETE FROM research_tables WHERE run_id = ? AND table_name = ?',
-            (run_id, table_name),
-        )
-        for seq, row in enumerate(rows):
-            conn.execute(
-                'INSERT INTO research_tables(run_id, table_name, seq, payload_json) VALUES(?, ?, ?, ?)',
-                (run_id, table_name, seq, _dumps(row)),
-            )
+    with connect_db(db_path):
+        pass
+    _atomic_jsonl(_research_table_path(db_path, table_name, run_id), rows)
 
 
 def load_research_table(db_path, table_name, *, run_id='default'):
-    if not Path(db_path).exists():
+    path = _research_table_path(db_path, table_name, run_id)
+    if not path.is_file():
         return []
-    with connect_db(db_path) as conn:
-        rows = conn.execute(
-            'SELECT payload_json FROM research_tables WHERE run_id = ? AND table_name = ? ORDER BY seq ASC',
-            (run_id, table_name),
-        ).fetchall()
-    return [json.loads(r['payload_json']) for r in rows]
+    try:
+        return [json.loads(line) for line in path.read_text('utf8').splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return []
 
 
 def list_research_tables(db_path, *, run_id='default'):
-    if not Path(db_path).exists():
+    folder = Path(db_path).parent / '.sentiscope' / 'research' / str(run_id or 'default')
+    if not folder.is_dir():
         return []
-    with connect_db(db_path) as conn:
-        rows = conn.execute(
-            'SELECT DISTINCT table_name FROM research_tables WHERE run_id = ? ORDER BY table_name',
-            (run_id,),
-        ).fetchall()
-    return [r['table_name'] for r in rows]
+    return sorted(path.stem for path in folder.glob('*.jsonl') if path.is_file())
 
 
 def export_table_csv(db_path, table_name, out_csv, *, run_id='default', kind='report'):
-    """On-demand safe CSV export from SQLite for external spreadsheets."""
+    """Create an explicitly requested CSV from a report or research sidecar."""
     from sentiscope.collection.xueqiu import safe_csv
     rows = (load_report_table(db_path, table_name, run_id=run_id)
             if kind == 'report' else load_research_table(db_path, table_name, run_id=run_id))
     out_csv = Path(out_csv)
     out_csv.parent.mkdir(parents=True, exist_ok=True)
-    with out_csv.open('w', encoding='utf-8-sig', newline='') as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else [])
-        w.writeheader()
-        for r in rows:
-            w.writerow({k: safe_csv(v) for k, v in r.items()})
+    with out_csv.open('w', encoding='utf-8-sig', newline='') as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]) if rows else [])
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({key: safe_csv(value) for key, value in row.items()})
     return out_csv
 
 
-def canonical_content_hash(row):
-    """Compute stable digest of message content and parent links for deduplication."""
-    raw = '|'.join((
-        str(row.get('text') or ''),
-        str(row.get('parent_id') or row.get('in_reply_to_comment_id') or ''),
-        str(row.get('container_id') or ''),
-    ))
-    return hashlib.sha256(raw.encode('utf8')).hexdigest()[:24]
+def _market_intraday_path(db_path):
+    path = Path(db_path)
+    return path.with_name(path.stem + '.intraday.jsonl')
 
 
-def _canonical_fields(row):
-    source = str(row.get('source') or 'xueqiu')
-    symbol = str(row.get('symbol') or '').upper()
-    msg_type = row.get('message_type') or row.get('kind') or 'post'
-    namespace = 'post' if msg_type == 'post' else 'comment'
-    msg_id = str(row.get('message_id') or row.get('reply_id') or row.get('id') or '')
-    if not symbol or not msg_id:
-        raise ValueError('canonical_messages 缺少 symbol 或 message_id')
-    uid = row.get('uid') or f'{symbol}:/{namespace}/{msg_id}'
-    root_id = str(row.get('root_id') or (msg_id if namespace == 'post' else '') or '')
-    parent_raw = row.get('parent_id')
-    if parent_raw is None:
-        parent_raw = row.get('in_reply_to_comment_id')
-    parent_id = str(parent_raw) if parent_raw not in (None, '', '0', '-1', 0, -1) else None
-    container_raw = row.get('container_id')
-    container_id = str(container_raw) if container_raw not in (None, '') else None
-    published_at = row.get('published_at') or row.get('time_cn') or ''
-    observed = row.get('observed_at') or _now()
-    first_obs = row.get('first_observed_at') or observed
-    last_obs = row.get('last_observed_at') or observed
-    verified = None if row.get('verified') is None else int(bool(row.get('verified')))
-    payload = dict(row)
-    payload.setdefault('source', source)
-    payload.setdefault('symbol', symbol)
-    payload.setdefault('message_id', msg_id)
-    payload.setdefault('message_type', msg_type)
-    payload.setdefault('published_at', published_at)
-    payload.setdefault('observed_at', first_obs)
-    payload['first_observed_at'] = first_obs
-    payload['last_observed_at'] = last_obs
-    payload['uid'] = uid
-    return (
-        source, symbol, namespace, msg_id, uid, root_id or None, parent_id,
-        container_id, row.get('depth'), msg_type, published_at, first_obs, last_obs,
-        row.get('author_key'), row.get('followers_count'), verified,
-        row.get('official_marker'), row.get('like_count'), row.get('reply_count'),
-        row.get('retweet_count'), row.get('fav_count'), row.get('text') or '',
-        canonical_content_hash(row), row.get('url'), _dumps(payload),
-    )
-
-
-def upsert_canonical_messages(db_path, rows):
-    """Deduplicate and upsert canonical posts/comments into SQLite; returns (total, inserted_new)."""
-    rows = list(rows)
-    if not rows:
-        return 0, 0
-    with connect_db(db_path) as conn, conn:
-        keys = []
-        records = []
-        for row in rows:
-            rec = _canonical_fields(row)
-            keys.append(rec[:4])
-            records.append(rec)
-        existing = set()
-        for src, sym, ns, mid in keys:
-            hit = conn.execute(
-                'SELECT 1 FROM canonical_messages WHERE source=? AND symbol=? AND namespace=? AND message_id=?',
-                (src, sym, ns, mid),
-            ).fetchone()
-            if hit:
-                existing.add((src, sym, ns, mid))
-        new_count = 0
-        seen_batch = set()
-        for rec in records:
-            key = rec[:4]
-            if key not in existing and key not in seen_batch:
-                new_count += 1
-            seen_batch.add(key)
-            conn.execute(
-                """INSERT INTO canonical_messages(
-                       source, symbol, namespace, message_id, uid, root_id, parent_id,
-                       container_id, depth, message_type, published_at, first_observed_at,
-                       last_observed_at, author_key, followers_count, verified, official_marker,
-                       like_count, reply_count, retweet_count, fav_count, text, content_hash,
-                       url, payload_json)
-                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(source, symbol, namespace, message_id) DO UPDATE SET
-                       root_id=COALESCE(excluded.root_id, canonical_messages.root_id),
-                       parent_id=COALESCE(excluded.parent_id, canonical_messages.parent_id),
-                       container_id=COALESCE(excluded.container_id, canonical_messages.container_id),
-                       depth=COALESCE(excluded.depth, canonical_messages.depth),
-                       message_type=CASE
-                           WHEN canonical_messages.message_type IN ('post', 'comment', 'reply')
-                                AND excluded.message_type = 'unknown'
-                           THEN canonical_messages.message_type
-                           ELSE excluded.message_type
-                       END,
-                       published_at=COALESCE(NULLIF(excluded.published_at, ''), canonical_messages.published_at),
-                       first_observed_at=CASE
-                           WHEN canonical_messages.first_observed_at <> '' AND excluded.first_observed_at <> ''
-                           THEN MIN(canonical_messages.first_observed_at, excluded.first_observed_at)
-                           ELSE COALESCE(NULLIF(canonical_messages.first_observed_at, ''), excluded.first_observed_at)
-                       END,
-                       last_observed_at=MAX(canonical_messages.last_observed_at, excluded.last_observed_at),
-                       author_key=COALESCE(excluded.author_key, canonical_messages.author_key),
-                       followers_count=COALESCE(excluded.followers_count, canonical_messages.followers_count),
-                       verified=COALESCE(excluded.verified, canonical_messages.verified),
-                       official_marker=COALESCE(excluded.official_marker, canonical_messages.official_marker),
-                       like_count=COALESCE(excluded.like_count, canonical_messages.like_count),
-                       reply_count=COALESCE(excluded.reply_count, canonical_messages.reply_count),
-                       retweet_count=COALESCE(excluded.retweet_count, canonical_messages.retweet_count),
-                       fav_count=COALESCE(excluded.fav_count, canonical_messages.fav_count),
-                       text=CASE WHEN excluded.text <> '' THEN excluded.text ELSE canonical_messages.text END,
-                       content_hash=CASE WHEN excluded.text <> '' THEN excluded.content_hash ELSE canonical_messages.content_hash END,
-                       url=COALESCE(excluded.url, canonical_messages.url),
-                       payload_json=excluded.payload_json""",
-                rec,
-            )
-        return len(records), new_count
-
-
-def load_canonical_messages(db_path, *, symbol=None, root_id=None, namespace=None, cutoff=None):
-    """Load deduplicated canonical messages ordered by published_at and message_id."""
-    if not Path(db_path).exists():
+def _load_jsonl_rows(path):
+    path = Path(path)
+    if not path.is_file():
         return []
-    clauses, params = [], []
-    if symbol is not None:
-        clauses.append('symbol = ?')
-        params.append(str(symbol).upper())
-    if root_id is not None:
-        clauses.append('root_id = ?')
-        params.append(str(root_id))
-    if namespace is not None:
-        clauses.append('namespace = ?')
-        params.append(namespace)
-    if cutoff is not None:
-        clauses.append('first_observed_at <= ?')
-        params.append(str(cutoff))
-    where = ('WHERE ' + ' AND '.join(clauses)) if clauses else ''
-    with connect_db(db_path) as conn:
-        rows = conn.execute(
-            f"""SELECT first_observed_at, last_observed_at, like_count, reply_count, depth,
-                       message_type, payload_json
-                FROM canonical_messages {where}
-                ORDER BY published_at ASC, message_id ASC""",
-            params,
-        ).fetchall()
-    output = []
-    for row in rows:
-        item = json.loads(row['payload_json'])
-        item['first_observed_at'] = row['first_observed_at']
-        item['last_observed_at'] = row['last_observed_at']
-        if item.get('observed_at') is None:
-            item['observed_at'] = row['first_observed_at']
-        if row['like_count'] is not None:
-            item['like_count'] = row['like_count']
-        if row['reply_count'] is not None:
-            item['reply_count'] = row['reply_count']
-        if row['depth'] is not None:
-            item['depth'] = row['depth']
-        if row['message_type']:
-            item['message_type'] = row['message_type']
-        output.append(item)
-    return output
-
-
-def load_canonical_thread_state(db_path, symbol, root_id, *, source='xueqiu'):
-    if not Path(db_path).exists():
-        return None
-    with connect_db(db_path) as conn:
-        row = conn.execute(
-            'SELECT * FROM canonical_thread_state WHERE source=? AND symbol=? AND root_id=?',
-            (source, str(symbol).upper(), str(root_id)),
-        ).fetchone()
-    if not row:
-        return None
-    return dict(
-        expected=row['expected'],
-        pages=row['pages'],
-        count=row['count'],
-        next=int(row['next_cursor']) if str(row['next_cursor']).isdigit() else row['next_cursor'],
-        done=bool(row['done']),
-        filtered=bool(row['filtered']),
-        mismatch=bool(row['mismatch']),
-        updated_at=row['updated_at'],
-    )
-
-
-def save_canonical_thread_state(db_path, symbol, root_id, info, *, source='xueqiu'):
-    with connect_db(db_path) as conn, conn:
-        conn.execute(
-            """INSERT OR REPLACE INTO canonical_thread_state(
-                   source, symbol, root_id, expected, pages, count, next_cursor,
-                   done, filtered, mismatch, updated_at)
-               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                source, str(symbol).upper(), str(root_id), info.get('expected'),
-                int(info.get('pages') or 0), int(info.get('count') or 0),
-                None if info.get('next') is None else str(info.get('next')),
-                int(bool(info.get('done'))), int(bool(info.get('filtered'))),
-                int(bool(info.get('mismatch'))), _now(),
-            ),
-        )
+    try:
+        return [json.loads(line) for line in path.read_text('utf8').splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return []
 
 
 def save_market_bars_cache(db_path, provider, rows):
     rows = list(rows)
     if not rows:
         return 0
-    with connect_db(db_path) as conn, conn:
-        for r in rows:
-            conn.execute(
-                """INSERT OR REPLACE INTO market_bars_cache(
-                       provider, target, ts_code, api, trade_date, open, high, low, close,
-                       pre_close, pct_chg, vol, amount, fetched_at, version, payload_json)
-                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    provider, r['target'], r['ts_code'], r.get('api') or 'daily', r['date'],
-                    r.get('open'), r.get('high'), r.get('low'), r.get('close'),
-                    r.get('pre_close'), r.get('pct_chg'), r.get('vol'), r.get('amount'),
-                    r.get('fetched_at') or _now(), r.get('version') or f'{provider}-v1',
-                    _dumps(r),
-                ),
-            )
+    with connect_db(db_path) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        for row in rows:
+            symbol = _market_symbol_from_row(row)
+            if symbol:
+                _save_market_bar(conn, symbol, row, provider)
+        conn.commit()
     return len(rows)
 
 
@@ -1241,161 +1410,121 @@ def load_market_bars_cache(db_path, target, ts_code, *, api=None, start=None, en
                            provider=None, cutoff=None):
     if not Path(db_path).exists():
         return []
-    clauses = ['target = ?', 'ts_code = ?']
-    params = [target, ts_code]
-    if api is not None:
-        clauses.append('api = ?')
-        params.append(api)
+    exchange, code, asset_type = _stock_key(target)
+    clauses = ['s.exchange=?', 's.code=?', 's.asset_type=?']
+    params = [exchange, code, asset_type]
     if provider is not None:
-        clauses.append('provider = ?')
-        params.append(provider)
+        clauses.append('m.source=?')
+        params.append(str(provider))
     if start is not None:
-        clauses.append('trade_date >= ?')
-        params.append(start.isoformat() if hasattr(start, 'isoformat') else str(start))
+        clauses.append('m.trade_date>=?')
+        params.append(_normal_date(start))
     if end is not None:
-        clauses.append('trade_date <= ?')
-        params.append(end.isoformat() if hasattr(end, 'isoformat') else str(end))
+        clauses.append('m.trade_date<=?')
+        params.append(_normal_date(end))
     if cutoff is not None:
-        clauses.append('fetched_at <= ?')
-        params.append(cutoff.isoformat() if hasattr(cutoff, 'isoformat') else str(cutoff))
-    where = ' AND '.join(clauses)
+        clauses.append('m.observed_at_utc<=?')
+        params.append(_utc_iso(cutoff))
     with connect_db(db_path) as conn:
         rows = conn.execute(
-            f'SELECT payload_json FROM market_bars_cache WHERE {where} ORDER BY trade_date ASC',
-            params,
+            f"""SELECT m.*,s.exchange,s.code FROM market_daily m
+                JOIN stocks s ON s.stock_id=m.stock_id
+                WHERE {' AND '.join(clauses)} ORDER BY m.trade_date""", params,
         ).fetchall()
-    return [json.loads(r['payload_json']) for r in rows]
+    return [dict(
+        target=_stock_symbol(row['exchange'], row['code']), ts_code=ts_code,
+        api=api or row['price_basis'], date=row['trade_date'], open=row['open'], high=row['high'],
+        low=row['low'], close=row['close'], pre_close=row['pre_close'], pct_chg=row['pct_chg'],
+        vol=row['volume'], amount=row['amount'], fetched_at=_local_iso(row['observed_at_utc']),
+        source=row['source'], state=row['state'], price_basis=row['price_basis'],
+        version=f"{row['source']}:{row['price_basis']}",
+    ) for row in rows]
 
 
 def save_market_intraday_cache(db_path, provider, rows):
-    rows = list(rows)
-    if not rows:
-        return 0
-    with connect_db(db_path) as conn, conn:
-        for r in rows:
-            conn.execute(
-                """INSERT OR REPLACE INTO market_intraday_cache(
-                       provider, target, ts_code, trade_date, session_half, open, close,
-                       pct_chg, vol, amount, fetched_at, version, payload_json)
-                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    provider, r['target'], r['ts_code'], r['date'], r['session_half'],
-                    r.get('open'), r.get('close'), r.get('pct_chg'), r.get('vol'),
-                    r.get('amount'), r.get('fetched_at') or _now(),
-                    r.get('version') or f'{provider}-60m-v1', _dumps(r),
-                ),
-            )
+    path = _market_intraday_path(db_path)
+    existing = {(row.get('provider'), row.get('target'), row.get('ts_code'),
+                 row.get('date'), row.get('session_half')): row for row in _load_jsonl_rows(path)}
+    for row in rows:
+        item = dict(row, provider=provider)
+        key = (provider, item.get('target'), item.get('ts_code'), item.get('date'), item.get('session_half'))
+        old = existing.get(key)
+        if old is None or str(item.get('fetched_at') or '') > str(old.get('fetched_at') or ''):
+            existing[key] = item
+    _atomic_jsonl(path, sorted(existing.values(), key=lambda x: (x.get('target') or '', x.get('date') or '', x.get('session_half') or '')))
     return len(rows)
 
 
 def load_market_intraday_cache(db_path, target, ts_code, *, start=None, end=None,
                                provider=None, cutoff=None):
-    if not Path(db_path).exists():
-        return []
-    clauses = ['target = ?', 'ts_code = ?']
-    params = [target, ts_code]
-    if provider is not None:
-        clauses.append('provider = ?')
-        params.append(provider)
-    if start is not None:
-        clauses.append('trade_date >= ?')
-        params.append(start.isoformat() if hasattr(start, 'isoformat') else str(start))
-    if end is not None:
-        clauses.append('trade_date <= ?')
-        params.append(end.isoformat() if hasattr(end, 'isoformat') else str(end))
-    if cutoff is not None:
-        clauses.append('fetched_at <= ?')
-        params.append(cutoff.isoformat() if hasattr(cutoff, 'isoformat') else str(cutoff))
-    where = ' AND '.join(clauses)
-    with connect_db(db_path) as conn:
-        rows = conn.execute(
-            f'SELECT payload_json FROM market_intraday_cache WHERE {where} ORDER BY trade_date ASC, session_half ASC',
-            params,
-        ).fetchall()
-    return [json.loads(r['payload_json']) for r in rows]
+    rows = _load_jsonl_rows(_market_intraday_path(db_path))
+    output = []
+    for row in rows:
+        if row.get('target') != target or row.get('ts_code') != ts_code:
+            continue
+        if provider is not None and row.get('provider') != provider:
+            continue
+        day = _normal_date(row.get('date'))
+        if start is not None and day < _normal_date(start):
+            continue
+        if end is not None and day > _normal_date(end):
+            continue
+        if cutoff is not None and _utc_iso(row.get('fetched_at')) > _utc_iso(cutoff):
+            continue
+        output.append(row)
+    return sorted(output, key=lambda row: (row.get('date') or '', row.get('session_half') or ''))
 
 
 def save_market_calendar_cache(db_path, provider, rows):
     rows = list(rows)
     if not rows:
         return 0
-    with connect_db(db_path) as conn, conn:
-        for r in rows:
+    with connect_db(db_path) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        for row in rows:
+            exchange = _calendar_exchange(row['exchange'])
+            if exchange is None:
+                continue
+            day = _normal_date(row.get('cal_date') or row.get('session_date') or row.get('trade_date'))
+            fetched = _utc_iso(row.get('fetched_at') or _now())
             conn.execute(
-                """INSERT OR REPLACE INTO market_calendar_cache(
-                       provider, exchange, cal_date, is_open, pretrade_date, fetched_at,
-                       version, payload_json)
-                   VALUES(?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    provider, r['exchange'], r['cal_date'], int(r['is_open']),
-                    r.get('pretrade_date'), r.get('fetched_at') or _now(),
-                    r.get('version') or f'{provider}-cal-v1', _dumps(r),
-                ),
+                """INSERT INTO trading_calendar(exchange,session_date,is_open,source,refreshed_at_utc)
+                   VALUES(?,?,?,?,?) ON CONFLICT(exchange,session_date) DO UPDATE SET
+                   is_open=excluded.is_open,source=excluded.source,
+                   refreshed_at_utc=excluded.refreshed_at_utc
+                   WHERE excluded.refreshed_at_utc>trading_calendar.refreshed_at_utc""",
+                (exchange, day, int(row.get('is_open') in (1, True, '1')), provider, fetched),
             )
+        conn.commit()
     return len(rows)
 
 
 def load_market_calendar_cache(db_path, exchange, *, start=None, end=None, cutoff=None):
     if not Path(db_path).exists():
         return []
-    clauses = ['exchange = ?']
-    params = [exchange]
+    normalized_exchange = _calendar_exchange(exchange)
+    if normalized_exchange is None:
+        return []
+    clauses, params = ['exchange=?'], [normalized_exchange]
     if start is not None:
-        s = start.strftime('%Y%m%d') if hasattr(start, 'strftime') else str(start).replace('-', '')
-        clauses.append('cal_date >= ?')
-        params.append(s)
+        clauses.append('session_date>=?')
+        params.append(_normal_date(start))
     if end is not None:
-        e = end.strftime('%Y%m%d') if hasattr(end, 'strftime') else str(end).replace('-', '')
-        clauses.append('cal_date <= ?')
-        params.append(e)
+        clauses.append('session_date<=?')
+        params.append(_normal_date(end))
     if cutoff is not None:
-        clauses.append('fetched_at <= ?')
-        params.append(cutoff.isoformat() if hasattr(cutoff, 'isoformat') else str(cutoff))
-    where = ' AND '.join(clauses)
+        clauses.append('refreshed_at_utc<=?')
+        params.append(_utc_iso(cutoff))
     with connect_db(db_path) as conn:
         rows = conn.execute(
-            f'SELECT payload_json FROM market_calendar_cache WHERE {where} ORDER BY cal_date ASC',
+            f"SELECT * FROM trading_calendar WHERE {' AND '.join(clauses)} ORDER BY session_date",
             params,
         ).fetchall()
-    return [json.loads(r['payload_json']) for r in rows]
-
-
-def save_daily_judgment(db_path, *, snapshot_id, symbol, trade_date, stage, prompt_version,
-                        model, status, trigger_reasons=None, tool_trace=None, finding=None,
-                        tokens=0, http_calls=0):
-    with connect_db(db_path) as conn, conn:
-        conn.execute(
-            """INSERT OR REPLACE INTO daily_agent_judgments(
-                   snapshot_id, symbol, trade_date, stage, prompt_version, model, status,
-                   trigger_reasons_json, tool_trace_json, finding_json, tokens, http_calls, created_at)
-               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                snapshot_id, str(symbol).upper(), trade_date, stage, prompt_version, model,
-                status, _dumps(trigger_reasons or []), _dumps(tool_trace or []),
-                _dumps(finding) if finding is not None else None,
-                int(tokens or 0), int(http_calls or 0), _now(),
-            ),
-        )
-
-
-def load_daily_judgment(db_path, *, snapshot_id, symbol, trade_date, stage, prompt_version, model):
-    if not Path(db_path).exists():
-        return None
-    with connect_db(db_path) as conn:
-        row = conn.execute(
-            """SELECT * FROM daily_agent_judgments
-               WHERE snapshot_id=? AND symbol=? AND trade_date=? AND stage=?
-                 AND prompt_version=? AND model=?""",
-            (snapshot_id, str(symbol).upper(), trade_date, stage, prompt_version, model),
-        ).fetchone()
-    if not row:
-        return None
-    return dict(
-        status=row['status'],
-        trigger_reasons=json.loads(row['trigger_reasons_json']) if row['trigger_reasons_json'] else [],
-        tool_trace=json.loads(row['tool_trace_json']) if row['tool_trace_json'] else [],
-        finding=json.loads(row['finding_json']) if row['finding_json'] else None,
-        tokens=row['tokens'],
-        http_calls=row['http_calls'],
-        created_at=row['created_at'],
-    )
+    open_dates = [row['session_date'] for row in rows if row['is_open']]
+    previous = {}
+    for idx, day in enumerate(open_dates):
+        previous[day] = open_dates[idx - 1] if idx else None
+    return [dict(exchange=row['exchange'], cal_date=row['session_date'].replace('-', ''),
+                 is_open=row['is_open'], pretrade_date=(previous.get(row['session_date']) or '').replace('-', '') or None,
+                 fetched_at=_local_iso(row['refreshed_at_utc']), source=row['source'])
+            for row in rows]

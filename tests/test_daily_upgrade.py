@@ -254,7 +254,7 @@ class DailyUpgradeTests(unittest.TestCase):
         res = ret.execute('fetch_segment_messages', {'segment': 'half_am', 'sort': 'likes'})
         self.assertTrue(res['like_asof_blocked'])
 
-    def test_daily_parallel_pricing_and_offline_cache_and_report_roundtrip(self):
+    def test_daily_local_first_pricing_and_offline_cache_and_report_roundtrip(self):
         rows = [
             _msg('p1', 'post', '2026-12-11T10:00:00+08:00', sentiment='积极', text='早盘看好券商保险'),
             _msg('p2', 'post', '2026-12-11T10:30:00+08:00', sentiment='积极', text='主力资金流入'),
@@ -296,8 +296,6 @@ class DailyUpgradeTests(unittest.TestCase):
             events=[],
         )
 
-        from threading import Barrier
-        barrier = Barrier(2, timeout=5)
         calls = []
 
         def complete(key, prompt, payload, **kwargs):
@@ -306,21 +304,18 @@ class DailyUpgradeTests(unittest.TestCase):
             calls.append(data)
             day = '2026-12-11'
             if 'articles' in data:
-                barrier.wait()
+                self.assertEqual(data['hypothesis'], 'possible_underpricing')
                 self.assertNotIn('cycle', data)
                 result = dict(judgment='conflicts', explanation='不支持发布前的下跌。', news_ids=['N001'])
-            elif 'local' in data:
-                result = dict(judgment='possible_underpricing', strength='moderate', explanation='下跌与信息不符。',
-                              falsifier='基本面恶化。', follow_up='跟踪后续超额表现。')
             elif 'evidence' in data:
-                result = dict(judgment='possible_underpricing', explanation='发言分歧。',
+                result = dict(judgment='possible_underpricing', at='close', needs_news=False, explanation='发言分歧。',
+                              strength='moderate', falsifier='基本面恶化。', follow_up='跟踪后续表现。',
                               counterargument='集中于单帖。', metric_ids=['M001'], evidence_ids=['Q001'])
             elif '只用本地' in prompt:
-                barrier.wait()
                 return json.dumps(dict(action='query', tool='fetch_divergent_replies',
                                        args=dict(direction='counter_post', limit=3), why='检查分歧')), {}
             else:
-                result = dict(regime='热帖或大号局部驱动', summary='热帖影响大。', needs_research=True,
+                result = dict(regime='热帖或大号局部驱动', summary='热帖影响大。', needs_research=True, needs_news=True,
                               reason='讨论与跌幅背离。', metric_ids=['M001'])
             return json.dumps(dict(result, trade_date=day)), {'total_tokens': 20}
 
@@ -333,7 +328,8 @@ class DailyUpgradeTests(unittest.TestCase):
         with patch('sentiscope.providers.opencode.complete', side_effect=complete):
             res = run_daily_judgments(study, rows, key='secret-key', **options)
         day0 = res['days'][0]
-        self.assertEqual(res['http_calls'], 5)
+        self.assertEqual(res['http_calls'], 4)
+        self.assertNotIn('synthesis', day0['stages'])
         self.assertEqual(day0['status'], 'researched')
         self.assertEqual(day0['pricing']['judgment'], 'possible_underpricing')
         self.assertEqual(day0['research']['strength'], 'moderate')
@@ -372,7 +368,7 @@ class DailyUpgradeTests(unittest.TestCase):
             trade_date='2026-12-16',
             regime='价跌情暖背离',
             summary='发帖情绪偏暖，自述加仓B=1.0，但价格小幅回落。',
-            reason='新闻需要核查', needs_research=True, metric_ids=['M001'])
+            reason='新闻需要核查', needs_research=True, needs_news=True, metric_ids=['M001'])
         contract = schema('summary', packet['trade_date'], ['M001'])
         self.assertEqual(_validate(base_draft, contract)['regime'], '价跌情暖背离')
         for bad_text in ('建议买入该标的', '目标价50元', '可以抄底进场', 'https://evil.test'):
@@ -495,7 +491,7 @@ class DailyUpgradeTests(unittest.TestCase):
                                    config=dict(daily_agent_days=2, daily_http_budget=10)),
                      windows=windows, events=[])
         gate_no_review = [json.dumps(dict(trade_date='2026-12-11', regime='量价温和',
-            summary='量价温和。', needs_research=False, reason='样本少。', metric_ids=['M001']))]
+            summary='量价温和。', needs_research=False, needs_news=False, reason='样本少。', metric_ids=['M001']))]
         def fake_post(url, *, json, **kwargs):
             resp = Mock(status_code=200)
             resp.json.return_value = {'choices': [{'message': {'content': gate_no_review.pop(0)}}], 'usage': {'total_tokens': 20}}

@@ -114,6 +114,7 @@ class DailyEvidenceRetriever:
             evidence_id=eid,
             message_type='post' if rec['_ns'] == 'post' else 'reply',
             segment=rec['_seg'],
+            time_cn=rec['_when'].strftime('%m-%d %H:%M'),
             depth=rec.get('depth') or (0 if rec['_ns'] == 'post' else 1),
             thread_tag=self._alias(root_id),
             sentiment=rec.get('sentiment'),

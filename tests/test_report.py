@@ -1,5 +1,6 @@
 """Offline report contract and opt-in browser launch."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,11 +36,16 @@ class ReportTests(unittest.TestCase):
             (source / "messages.jsonl").write_text(json.dumps(dict(
                 symbol="BK0088", message_id="1", message_type="post", root_id="1",
                 text="demo", published_at="2026-12-12T08:30:00+08:00")), "utf8")
-            with patch("sys.argv", args):
-                main()
-                show.assert_not_called()
-            with patch("sys.argv", args+["--open"]):
-                main()
+            previous = Path.cwd()
+            os.chdir(folder)
+            try:
+                with patch("sys.argv", args):
+                    main()
+                    show.assert_not_called()
+                with patch("sys.argv", args+["--open"]):
+                    main()
+            finally:
+                os.chdir(previous)
             pages = list(folder.glob('replay-*/index.html'))
             self.assertEqual(len(pages), 2)
             self.assertIn(show.call_args.args[0], [p.resolve().as_uri() for p in pages])

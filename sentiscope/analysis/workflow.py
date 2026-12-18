@@ -27,11 +27,12 @@ def fork_run(source):
     return out
 
 
-def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
+def _analyze_target_impl(code, rows, out, db_path, market, *, provider=None, key=None,
                    infer=True, online_name=True, resume=False, prices=None,
                    review=None, notify=lambda message: None, label_source=None,
                    study_mode='off', study_cutoff=None, study_config=None,
-                   offline=False, news_token=None):
+                   offline=False, enable_news=True, news_token=None, analysis_run_id=None,
+                   analysis_config=None, database=None):
     """Run the common stages with entry-point-specific market and review policies."""
     out, db_path, market = Path(out), Path(db_path), Path(market)
     if not rows or any(r['symbol'] != code for r in rows):
@@ -116,9 +117,10 @@ def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
                     from sentiscope.providers.news import NewsSearch
                     daily = run_daily_judgments(
                         result, report_rows, provider=provider, key=key, offline=offline,
-                        agent_mode=study_mode, name=name, news_search=NewsSearch(news_token),
+                        agent_mode=study_mode, name=name, enable_news=enable_news,
+                        news_search=NewsSearch(news_token) if enable_news else None,
                         db_path=None if str(db_path)==':memory:' else db_path, notify=notify)
-                    notify('汇总全期交易日判断')
+                    notify('分析全期收盘价、情绪、预期与交易趋势')
                     period = summarize_period(result, daily['days'], provider=provider, key=key,
                                               offline=offline, db_path=db_path)
                     daily['period'] = period
@@ -139,12 +141,75 @@ def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
                 error=reason,market_warning=market_error)
             if study_cutoff is not None:
                 study_view['manifest']=dict(symbol=code,mode='asof',decision_at=study_cutoff)
-        report=render(report_rows,out,market,market_data=report_market,study=study_view)
+        report=render(report_rows,out,market,market_data=report_market,study=study_view,
+                      analysis_run_id=analysis_run_id,config=analysis_config,database=database)
     else:
         if prices and market_data is None:
             # The legacy callback can have populated the flat cache already.
             pass
-        report = render(data, out, market)
+        report = render(data, out, market, analysis_run_id=analysis_run_id,
+                        config=analysis_config,database=database)
     if review and study_mode in ('off',None):
         review(out)
     return report
+
+
+def analyze_target(code, rows, out, db_path, market, *, provider=None, key=None,
+                   infer=True, online_name=True, resume=False, prices=None,
+                   review=None, notify=lambda message: None, label_source=None,
+                   study_mode='off', study_cutoff=None, study_config=None,
+                   offline=False, enable_news=True, news_token=None):
+    """Reserve the run generation before analysis and record failures as terminal runs."""
+    from sentiscope.storage import begin_analysis_run, finish_analysis_run
+
+    if not rows or any(row.get('symbol') != code for row in rows):
+        return _analyze_target_impl(
+            code, rows, out, db_path, market, provider=provider, key=key,
+            infer=infer, online_name=online_name, resume=resume, prices=prices,
+            review=review, notify=notify, label_source=label_source,
+            study_mode=study_mode, study_cutoff=study_cutoff,
+            study_config=study_config, offline=offline, enable_news=enable_news,
+            news_token=news_token,
+        )
+
+    config = study_config.as_dict() if hasattr(study_config, 'as_dict') else dict(study_config or {})
+    config.update(
+        analysis_mode=study_mode or 'off',
+        label_model=getattr(provider, 'model', None),
+        offline=bool(offline), enable_news=enable_news,
+    )
+    if str(db_path) == ':memory:':
+        return _analyze_target_impl(
+            code, rows, out, db_path, market, provider=provider, key=key,
+            infer=infer, online_name=online_name, resume=resume, prices=prices,
+            review=review, notify=notify, label_source=label_source,
+            study_mode=study_mode, study_cutoff=study_cutoff,
+            study_config=study_config, offline=offline, enable_news=enable_news,
+            news_token=news_token,
+            analysis_config=config,
+        )
+
+    try:
+        start, end = cn_range(rows)
+    except (KeyError, TypeError, ValueError):
+        start = end = None
+    run_id = begin_analysis_run(
+        db_path, code, config=config, start_date=start, end_date=end,
+        output_dir=out,
+    )
+    try:
+        return _analyze_target_impl(
+            code, rows, out, db_path, market, provider=provider, key=key,
+            infer=infer, online_name=online_name, resume=resume, prices=prices,
+            review=review, notify=notify, label_source=label_source,
+            study_mode=study_mode, study_cutoff=study_cutoff,
+            study_config=study_config, offline=offline, enable_news=enable_news,
+            news_token=news_token,
+            analysis_run_id=run_id, analysis_config=config, database=db_path,
+        )
+    except KeyboardInterrupt:
+        finish_analysis_run(db_path, run_id, 'cancelled')
+        raise
+    except Exception:
+        finish_analysis_run(db_path, run_id, 'failed')
+        raise

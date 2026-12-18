@@ -25,6 +25,7 @@ def main():
                         help='楼中楼回复抓取与分析模式（默认 off 关闭）')
     parser.add_argument('--refresh', action='store_true', help='忽略本地数据库已有数据，强制重新爬取')
     parser.add_argument('--limit', type=int, default=None, help='可选：限制最多采集主帖数（默认不限）')
+    parser.add_argument('--no-news', action='store_true', help='关闭同期新闻核查')
     args = parser.parse_args()
     provider = key = None
     if not args.offline:
@@ -86,7 +87,7 @@ def main():
         provider=provider, key=key, infer=not args.offline, online_name=not args.offline,
         label_source=(args.resume/'labels.jsonl') if args.resume else None,
         prices=study_market_policy, review=None,
-        study_mode='auto',news_token=os.environ.get('TUSHARE_TOKEN'),
+        study_mode='auto', enable_news=not args.no_news, news_token=os.environ.get('TUSHARE_TOKEN'),
         study_cutoff=args.study_cutoff,offline=args.offline,notify=print)
     print('离线报告', report.resolve())
     if args.open_report:

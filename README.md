@@ -6,7 +6,7 @@
 
 从雪球讨论中提取投资情绪、价格预期与自述交易行为，对齐 A 股日线与交易日历，输出可追溯原文证据的单文件离线研究报告。
 
-统一文档区中的 [项目介绍与设计思想（图文版）](../docs/21-SentiScope-项目介绍与设计思想.html)、[Markdown 版](../docs/21-SentiScope-项目介绍与设计思想.md) 与 [数据库表结构设计方案](../docs/22-SentiScope-数据库表结构工程化设计方案.md)。
+统一文档区中的 [项目介绍与设计思想（图文版）](../docs/21-SentiScope-项目介绍与设计思想.html)、[Markdown 版](../docs/21-SentiScope-项目介绍与设计思想.md) 与 [九表数据库设计：全新重建](../docs/SentiScope_九表数据库设计_全新重建.html)。
 
 ## 核心特性
 
@@ -91,6 +91,12 @@ py -3.11 -m venv .venv
 | `sentiscope/reporting/` | CSV 导出、单文件 HTML 报告渲染与离线重渲染 |
 | `sentiscope/research/` | 可选的 BGE/ONNX 主题聚类与历史校验 |
 | `tests/` / `examples/` | 离线单元测试与模拟输入 |
+
+## 数据存储
+
+[`sentiscope/schema.sql`](sentiscope/schema.sql) 是 SQLite 主库的唯一结构定义，包含标的、评论、标注、交易日历、日线、运行、日研、全期研判和研究证据九张业务表。数据库从空库初始化，不迁移旧版表结构。首次使用新版本前，删除旧版 `.db`、`.sqlite` 和对应的 `-wal`、`-shm` 文件，再重新采集或导入。
+
+工作区级评论与当前标注保存在 `.work/sentiment.db`，行情数据缓存在 `market_daily/market_cache.db`。采集运行目录保留按列表生成的九表数据库快照、`report.json`、`messages.jsonl` 和标注结果。报告数据与研究展示表保存在运行目录 `.sentiscope/` 下的可重建 JSON/JSONL 文件中。分页状态、报告明细和 Agent 阶段缓存不再额外建数据库表。
 
 ## 测试与声明
 

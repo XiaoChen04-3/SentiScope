@@ -48,7 +48,7 @@ class FeedTests(unittest.TestCase):
         dbs = list(self.args.out.glob("*/*.db"))
         self.assertEqual(len(dbs),2)
         for db_path in dbs:
-            self.assertEqual([x["id"] for x in load_collection_rows(db_path)],["1","2","3"])
+            self.assertEqual([x["id"] for x in load_collection_rows(db_path)],["3","2","1"])
 
     def test_author_metadata(self):
         from sentiscope.analysis.sentiment import post, payload

@@ -12,7 +12,7 @@ from sentiscope.storage import db_file, load_report_payload, save_report_bundle
 
 
 REPORT_SCHEMA = 'report-2'
-TEMPLATE_VERSION = '2026-12-17.2'
+TEMPLATE_VERSION = '2026-12-17.3'
 _NON_CYCLE_PRICE_FIELDS = (
     'open', 'high', 'low', 'close', 'pre_close', 'pct_chg', 'gap_pct',
     'intraday_pct', 'market_pct', 'industry_pct', 'excess_market_pp',
@@ -226,7 +226,7 @@ def _study_page(study, rows):
         daily_judgments.append(dict(
             trade_date=day_rec.get('trade_date'),
             status=day_rec.get('status'),
-            stages=day_rec.get('stages', {}),
+            brief=day_rec.get('brief'), stages=day_rec.get('stages', {}),
             prices=day_rec.get('prices'), pricing=day_rec.get('pricing'), research=day_rec.get('research'),
             local_analysis=day_rec.get('local_analysis'), news_analysis=day_rec.get('news_analysis'),
             news_sources=day_rec.get('news_sources'),
@@ -474,7 +474,8 @@ def render_html(payload):
         payload, ensure_ascii=False).replace('<', r'\u003c'))
 
 
-def render(rows, out, folder, *, market_data=None, study=None):
+def render(rows, out, folder, *, market_data=None, study=None,
+           analysis_run_id=None, config=None, database=None):
     rows = _sanitize_rows(rows)
     code = rows[0]['symbol'] if rows else (study or {}).get('manifest', {}).get('symbol')
     if not code:
@@ -503,7 +504,7 @@ def render(rows, out, folder, *, market_data=None, study=None):
         out=out,
         has_csv_files=False,
     )
-    db_path = db_file(out)
+    db_path = Path(database) if database is not None else db_file(out)
     save_report_bundle(
         db_path,
         payload=payload,
@@ -513,9 +514,14 @@ def render(rows, out, folder, *, market_data=None, study=None):
         audit_rows=messages,
         joint_rows=joint_rows,
         author_rows=authors,
-        study=payload.get('study'),
+        study=study,
+        messages=rows,
+        market_data=market_data,
+        analysis_run_id=analysis_run_id,
+        config=config,
+        report_dir=out,
     )
-    db_payload = load_report_payload(db_path)
+    db_payload = load_report_payload(db_path, report_dir=out)
     page = render_html(db_payload)
     path = out / 'index.html'
     with atomic_path(path) as temporary:

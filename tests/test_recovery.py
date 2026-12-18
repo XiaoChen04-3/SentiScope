@@ -46,12 +46,12 @@ class Recovery(unittest.TestCase):
     def test_missing_database_and_partial_hit(self):
         with patch.object(opencode, 'request', side_effect=infer):
             self.run_label(key='dummy')
-        self.db.execute('DELETE FROM labels')
+        self.db.execute('DELETE FROM annotations')
         with patch.object(opencode, 'request', side_effect=infer) as call:
             result = self.run_label(self.rows + [message('2')], key='dummy')
         self.assertEqual([r['sentiment'] for r in result], ['积极', '积极'])
         self.assertEqual(len(call.call_args.args[1]), 1)
-        self.db.execute('DELETE FROM labels')
+        self.db.execute('DELETE FROM annotations')
         with patch.object(opencode, 'request', side_effect=AssertionError):
             self.assertEqual(self.run_label([*self.rows, message('2')], infer=False)[0]['sentiment'], '积极')
 
@@ -78,7 +78,9 @@ class Recovery(unittest.TestCase):
                 self.run_label([*self.rows, message('2')], key='dummy')
         self.assertEqual(before, (self.root/'labels.jsonl').read_bytes())
         (self.root/'labels.jsonl').unlink()
-        self.db.execute("UPDATE labels SET result='broken'")
+        self.db.execute('PRAGMA ignore_check_constraints=ON')
+        self.db.execute("UPDATE annotations SET sentiment='broken'")
+        self.db.execute('PRAGMA ignore_check_constraints=OFF')
         with patch.object(opencode, 'request', side_effect=AssertionError):
             self.assertEqual(self.run_label(infer=False)[0]['sentiment'], '待处理')
 
@@ -174,7 +176,7 @@ class Recovery(unittest.TestCase):
         original = (source/'labels.jsonl').read_bytes()
         out = fork_run(source)
         changed = [dict(self.rows[0], text='父帖已修改')]
-        self.db.execute('DELETE FROM labels')
+        self.db.execute('DELETE FROM annotations')
         data = s.annotate(changed, self.db, out, infer=False, provider=self.provider,
                           label_source=source/'labels.jsonl')
         self.assertEqual(data[0]['sentiment'], '待处理')

@@ -331,3 +331,10 @@ button[hidden],div[hidden]{display:none}
 .lead-list .link{background:#eef3ff;padding:5px 9px;border-radius:6px;font-size:13px}
 #dailyList td,#dailyList th{padding:11px 12px}
 #dailyList td:nth-child(5){white-space:normal;min-width:10em;max-width:22em;text-align:left}
+
+.question.brief{background:#edf5ff;border-left:3px solid var(--blue);line-height:1.65}
+.question.brief strong{display:block;font-size:15px}
+.question.brief p{margin:5px 0 0}
+.question.brief small{display:block;margin-top:6px;color:var(--muted)}
+table td.day-brief{min-width:14em;max-width:23em;white-space:normal}
+.period-detail h4{margin:10px 0 4px}

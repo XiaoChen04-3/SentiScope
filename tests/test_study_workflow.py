@@ -1,5 +1,6 @@
 """Shared workflow integration, frozen market versions, and safe degradation."""
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -109,6 +110,54 @@ class StudyWorkflow(unittest.TestCase):
         self.assertEqual(run_daily.call_args.kwargs['agent_mode'],'auto')
         self.assertTrue(facts.exists())
         self.assertTrue(auto.exists())
+
+    def test_local_first_run_with_news_and_period_in_current_database(self):
+        day = '2026-12-11'
+        for i, stamp in enumerate(('2026-12-10T14:59:00+08:00', '2026-12-11T15:01:00+08:00'), 2):
+            self.rows.append(dict(message(), message_id=str(i), root_id=str(i),
+                                  published_at=stamp, observed_at=stamp))
+        calls = []
+
+        def respond(key, prompt, payload, **kwargs):
+            kwargs['before_request']()
+            data = json.loads(payload)
+            calls.append(data)
+            if 'curves' in data:
+                return json.dumps(dict(headline='观察走势', plain='这天涨了。', assessment='样本有限', pricing='存在局部线索',
+                                       limitation='需更多交易日', dates=[day])), {}
+            if 'articles' in data:
+                result = dict(judgment='supports', news_ids=['N001'], explanation='公告内容支持假设')
+            elif 'evidence' in data:
+                result = dict(judgment='possible_overpricing', at='close', needs_news=False, strength='weak', explanation='乐观',
+                              counterargument='样本小', falsifier='后续披露', follow_up='核对公告',
+                              metric_ids=['M008'], evidence_ids=['Q001'])
+            elif 'screening' in data:
+                return json.dumps(dict(action='query', tool='sample_day', args={}, why='核对原文')), {}
+            else:
+                result = dict(regime='情绪升温', summary='价格上涨', reason='对照原文',
+                              needs_research=True, needs_news=True, metric_ids=['M008'])
+            return json.dumps(dict(result, trade_date=day)), {}
+
+        article = dict(news_id='N001', source='测试', title='公司披露', excerpt='测试正文',
+                       published_at=day + 'T09:30:00+08:00')
+        with patch('sentiscope.providers.opencode.request', return_value=(self.reply, 0)), \
+                patch('sentiscope.providers.opencode.complete', side_effect=respond), \
+                patch('sentiscope.analysis.daily_agents.DEFAULT_CACHE', self.root / 'cache'), \
+                patch('sentiscope.providers.news.NewsSearch.__call__',
+                      return_value=dict(status='matched', items=[article])):
+            report = self.run_target('integrated', study_mode='auto')
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(calls[-1]['curves']['close'], [101])
+        self.assertIn('收盘涨了1.00%', calls[-1]['days'][0]['brief']['headline'])
+        self.assertIn('这天涨了。', report.read_text('utf8'))
+        self.assertEqual(calls[-1]['leads'][0]['strength'], 'moderate')
+        self.assertIn('观察走势', report.read_text('utf8'))
+        db = sqlite3.connect(self.root / 'integrated.db')
+        self.addCleanup(db.close)
+        finding, merged = db.execute(
+            'SELECT finding, synthesis_json FROM daily_reviews WHERE trade_date=?', (day,)).fetchone()
+        self.assertEqual(finding, 'possible_overpricing')
+        self.assertEqual(json.loads(merged)['research']['source'], 'corroborated')
 
     def test_bad_label_study_failure_keeps_base_report_with_reason(self):
         with patch('sentiscope.providers.opencode.request',return_value=(self.reply,0)), \

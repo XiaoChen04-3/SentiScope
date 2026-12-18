@@ -200,6 +200,7 @@ def batches(todo):
 
 def annotate(rows, db, out, infer=True, provider=None, key=None, label_source=None):
     from sentiscope.providers.settings import Provider
+    from sentiscope.storage import load_annotation, save_annotation, upsert_canonical_messages
     requested = provider
     provider = provider or flash.PROVIDER
     version = rules_for(provider)
@@ -208,6 +209,7 @@ def annotate(rows, db, out, infer=True, provider=None, key=None, label_source=No
         raise ValueError('duplicate messages')
     if len({r['symbol'] for r in rows}) != 1 or any(r.get('source', 'xueqiu') != 'xueqiu' for r in rows):
         raise ValueError('标的或来源不匹配')
+    upsert_canonical_messages(db, rows)
     saved_path = label_source or out/'labels.jsonl'
     saved = {}
     if saved_path.exists():
@@ -223,23 +225,24 @@ def annotate(rows, db, out, infer=True, provider=None, key=None, label_source=No
             saved = {}
     result = {}
     todo = {}
+    payloads = {}
     for k, r in lookup.items():
         item = payload(r, lookup)
+        payloads[k] = item
         h = digest(version+json.dumps(item, ensure_ascii=False))
         result[k] = dict(symbol=r['symbol'], message_id=r['message_id'], namespace=k.split('/')[1],
                          input_hash=h, model=provider.model, rules=version, sentiment='待处理', reason='缺少缓存')
-        db.execute('INSERT OR REPLACE INTO messages VALUES(?,?,?)',
-                   (str(out.resolve()), k, json.dumps(r, ensure_ascii=False)))
-        hit = db.execute(
-            'SELECT result FROM labels WHERE uid=? AND hash=?', (k, h)).fetchone()
+        hit = load_annotation(
+            db, r, item,
+            model=provider.model if infer or requested is not None else None,
+            rules=version if infer or requested is not None else None,
+            rules_for_model=lambda model: rules_for(Provider(provider.base, model)),
+        )
         candidates = []
         if k in saved:
             candidates.append(saved[k])
         if hit:
-            try:
-                candidates.append(json.loads(hit[0]))
-            except (ValueError, TypeError):
-                pass
+            candidates.append(hit)
         pending_candidate = None
         for candidate in candidates:
             if not isinstance(candidate, dict) or not all(
@@ -317,12 +320,15 @@ def annotate(rows, db, out, infer=True, provider=None, key=None, label_source=No
                         if not validate_label(entry, todo[k]):
                             raise ValueError('模型标签未通过统一校验')
                         entry['label_hash'] = label_hash(entry)
-                        db.execute('INSERT OR REPLACE INTO labels VALUES(?,?,?)',
-                                   (k, entry['input_hash'], json.dumps(entry, ensure_ascii=False)))
                     db.commit()
                 print('unresolved', len(retry), flush=True)
                 if not retry:
                     break
                 groups = retry
+    for k, label in result.items():
+        if (label.get('sentiment') != '待处理'
+                and validate_label_pair(label, lookup[k], lookup)):
+            save_annotation(db, lookup[k], payloads[k], label)
+    db.commit()
     write(out/'labels.jsonl', result.values())
     return [{**x, **result[uid(x)]} for x in rows]

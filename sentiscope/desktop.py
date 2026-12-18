@@ -27,6 +27,7 @@ class App:
         self.settings=None
         self.code=tk.StringVar()
         self.threads=tk.BooleanVar(value=False)
+        self.enable_news = tk.BooleanVar(value=True)
         self.refresh=tk.BooleanVar(value=False)
         self.status=tk.StringVar(value='就绪')
         root.title('SentiScope   /   雪球研究工作台')
@@ -162,6 +163,8 @@ class App:
         box.bind('<Return>',lambda _:self.nav(self.start))
         self.label('例如   601318   /   SH510300   /   BK0088',9)
         tk.Checkbutton(self.body,text='同时全量读取并分析楼内回复（较慢，默认关闭）',variable=self.threads,bg='white',fg=INK).pack(anchor='w',pady=(8,2))
+        tk.Checkbutton(self.body, text='按需核对同期新闻（可选）',
+                       variable=self.enable_news, bg='white', fg=INK).pack(anchor='w')
         tk.Checkbutton(self.body,text='强制重新爬取（本地数据库已有数据时默认不爬）',variable=self.refresh,bg='white',fg=INK).pack(anchor='w',pady=(0,8))
         self.button('采集最新讨论并分析',self.start,True)
         self.button('打开雪球选股 · 网页悬浮入口',self.browse)
@@ -193,11 +196,17 @@ class App:
         if not code:
             return
         threads='full' if self.threads.get() else 'off'
+        enable_news = self.enable_news.get()
         refresh=bool(self.refresh.get())
         def ready(page):
             self.status.set('完成 · '+str(page.parent.name))
             os.startfile(page)
-        self.run('准备分析 '+code,lambda:w.analyze(code,self.settings,'auto',threads,self.notify,resume,refresh=refresh),ready)
+
+        def analyze():
+            return w.analyze(code, self.settings, 'auto', threads, self.notify, resume,
+                             refresh=refresh, enable_news=enable_news)
+
+        self.run('准备分析 ' + code, analyze, ready)
 
     def latest(self):
         code=self.parse()

@@ -21,5 +21,6 @@ sentiscope = "sentiscope.cli:main"
 include = ["sentiscope*"]
 
 [tool.setuptools.package-data]
+sentiscope = ["schema.sql"]
 "sentiscope.reporting" = ["*.html", "*.css", "*.js"]
 "sentiscope.research" = ["*.html"]

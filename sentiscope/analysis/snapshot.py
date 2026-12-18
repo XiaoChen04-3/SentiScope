@@ -46,9 +46,9 @@ def freeze(folder, cutoff=None, threshold=.5):
         rows.append(dict(row, **{key: label.get(key) for key in
                                   ('sentiment','price','action','action_time','evidence','rules')}, body=body))
     db_path = db_file(folder)
-    if db_path.exists():
+    try:
         saved = [d for d in load_report_table(db_path, 'summary') if d['scope'] == '全部']
-    else:
+    except ValueError:
         with (folder/'summary.csv').open(encoding='utf-8-sig', newline='') as f:
             saved = [d for d in csv.DictReader(f) if d['scope']=='全部']
     end = stamp(cutoff) if cutoff else None

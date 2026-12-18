@@ -1,4 +1,4 @@
-"""One daily screen, optional parallel evidence checks and pricing synthesis."""
+"""One daily screen, bounded local review and optional news corroboration."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -13,10 +13,10 @@ from sentiscope.messages import atomic_path, cn_datetime
 from sentiscope.providers.news import NewsSearch
 from sentiscope.providers import contracts, opencode
 from sentiscope.providers.settings import DEFAULT
-from sentiscope.storage import load_daily_judgment, save_daily_judgment
 
-PROMPT_VERSION = 'pricing-1'
-SCHEMA_VERSION = 'pricing-1'
+PROMPT_VERSION = 'independent-news-1'
+SCHEMA_VERSION = 'independent-news-1'
+MAX_QUERIES = 3
 DEFAULT_CACHE = Path('.work/daily_agent_cache')
 
 DENIED_ADVISORY = re.compile(
@@ -29,6 +29,7 @@ DENIED_ADVISORY = re.compile(
 DAILY_CYCLE_FIELDS = (
     'window_id', 'trade_date', 'start', 'end', 'is_complete', 'coverage_status',
     'total', 'scored', 'positive', 'negative', 'neutral', 'S', 'S_combined',
+    'price_up', 'price_down', 'buy', 'add',
     'E_n', 'E', 'B_n', 'B', 'authors', 'author_max_share', 'key_coverage',
     'reply_total', 'reply_scored', 'S_reply', 'all_total', 'all_scored', 'S_all',
     'reply_divergence', 'reply_ratio', 'nested_ratio', 'disagreement',
@@ -100,6 +101,7 @@ def _daily_metrics(cycle):
         ('M018', 'vol', 'daily_volume', None, None),
         ('M019', 'amount', 'daily_amount', None, None),
         ('M020', 'turnover_rate', 'daily_turnover_pct', None, None),
+        ('M021', 'gap_pct', 'previous_close_to_open_pct', None, None),
     ]
     out = []
     for mid, name, unit, num, den in mapping:
@@ -118,7 +120,8 @@ def build_daily_packet(symbol, trade_date, windows, rows, *,
     cycle = next((w for w in cycles if w.get('trade_date') == trade_date), None)
     if cycle is None:
         raise ValueError(f'缺少交易日 {trade_date} 的周期窗口')
-    history_fields = ('trade_date', 'S', 'scored', 'E', 'E_n', 'B', 'B_n', 'pct_chg', 'market_pct')
+    history_fields = ('trade_date', 'open', 'close', 'gap_pct', 'intraday_pct', 'volume_ratio',
+                      'S', 'scored', 'E', 'E_n', 'B', 'B_n', 'pct_chg', 'market_pct')
     prior_cycles = [_compact(w, history_fields) for w in cycles
                     if w.get('trade_date', '') < trade_date and w.get('is_complete', True)][-5:]
     day_subs = []
@@ -133,6 +136,12 @@ def build_daily_packet(symbol, trade_date, windows, rows, *,
     day_subs.sort(key=lambda w: (w.get('start', ''), w.get('segment', '')))
     retriever = DailyEvidenceRetriever(symbol, cycle, rows, mode=mode, cutoff=cutoff)
     metrics = _daily_metrics(cycle)
+    for window in day_subs:
+        segment = window['segment']
+        mid = {'pre': 'M022', 'half_am': 'M023', 'lunch': 'M024', 'half_pm': 'M025'}[segment]
+        if window.get('S') is not None:
+            metrics.append(dict(metric_id=mid, name=segment + '_S', unit='post_sentiment',
+                                value=window['S'], denominator=window.get('scored'), quality_status='ok'))
     packet = dict(
         snapshot_id=snapshot_id,
         symbol=symbol,
@@ -143,6 +152,10 @@ def build_daily_packet(symbol, trade_date, windows, rows, *,
         subwindows=day_subs,
         prior_cycles=prior_cycles,
         prices=pricing.price_comparison(cycle),
+        timing=('北京时间，区间左闭右开。pre 为上一交易日收盘至当日开盘前，可能跨周末。'
+                'gap_pct 是前收盘到开盘，intraday_pct 是开盘到收盘，pct_chg 是前收盘到收盘。'
+                '缺少分时价格时不能推断上午、午后具体价格路径。'
+                'S 为净情绪、E 为净预期、B 为当期自述买卖净倾向，各有独立分母。'),
     )
     return packet, retriever
 
@@ -161,6 +174,25 @@ QUERY_SCHEMA = contracts.record(
         direction=contracts.choice(['counter_post', 'high_like_negative', 'high_like_positive']),
         keyword=contracts.text(20))),
     why=contracts.text(100))
+
+
+def _parse_response(obj, schema, mode):
+    """Accept only unambiguous routing tags before validating the complete payload."""
+    if not isinstance(obj, dict):
+        raise ValueError('expected an object')
+    obj = obj.copy()
+    if mode != 'final' and obj.get('type') == 'query':
+        obj.pop('type')
+        obj.setdefault('action', 'query')
+    if mode == 'query' or (mode == 'either' and obj.get('action') == 'query'):
+        return contracts.validate(obj, QUERY_SCHEMA)
+    for tag in ('type', 'action'):
+        if obj.get(tag) in ('final', 'answer', 'conclusion'):
+            obj.pop(tag)
+    result = _validate(obj, schema)
+    if 'at' in result and (result['judgment'] in pricing.DIRECTIONS) != (result['at'] in pricing.WHEN):
+        raise ValueError('inconsistent pricing time')
+    return result
 
 
 def _check_str(val, field, max_len):
@@ -187,13 +219,6 @@ def _file_cache_path(cache_dir, snapshot_id, symbol, trade_date, stage, model, p
 
 
 def _read_stage_cache(db_path, cache_dir, *, snapshot_id, symbol, trade_date, stage, model, p_hash):
-    if db_path is not None and str(db_path) != ':memory:':
-        hit = load_daily_judgment(
-            db_path, snapshot_id=snapshot_id, symbol=symbol, trade_date=trade_date,
-            stage=stage, prompt_version=f'{PROMPT_VERSION}:{p_hash}', model=model,
-        )
-        if hit and hit.get('finding'):
-            return hit
     f = _file_cache_path(cache_dir, snapshot_id, symbol, trade_date, stage, model, p_hash)
     if f.exists():
         try:
@@ -207,13 +232,6 @@ def _read_stage_cache(db_path, cache_dir, *, snapshot_id, symbol, trade_date, st
 
 def _write_stage_cache(db_path, cache_dir, *, snapshot_id, symbol, trade_date, stage, model,
                        p_hash, status, trigger_reasons, tool_trace, finding, tokens, http_calls):
-    if db_path is not None and str(db_path) != ':memory:':
-        save_daily_judgment(
-            db_path, snapshot_id=snapshot_id, symbol=symbol, trade_date=trade_date,
-            stage=stage, prompt_version=f'{PROMPT_VERSION}:{p_hash}', model=model,
-            status=status, trigger_reasons=trigger_reasons, tool_trace=tool_trace,
-            finding=finding, tokens=tokens, http_calls=http_calls,
-        )
     f = _file_cache_path(cache_dir, snapshot_id, symbol, trade_date, stage, model, p_hash)
     f.parent.mkdir(parents=True, exist_ok=True)
     with atomic_path(f) as temp:
@@ -232,7 +250,7 @@ def _validate(obj, schema):
 
 
 class _Day:
-    """A cycle owns its evidence IDs. Neither investigation sees the other's hypothesis."""
+    """Evidence IDs and retrieval state belong to one cycle."""
     def __init__(self, packet, retriever, provider, key, offline, counter, cache_dir, db_path):
         self.packet = packet
         self.retriever = retriever
@@ -251,7 +269,27 @@ class _Day:
     def _schema(self, stage, payload):
         return pricing.schema(stage, self.day, metrics=_available_metrics(self.packet),
                               evidence=self.retriever.available_evidence_ids() if stage == 'local' else (),
-                              news=[item['news_id'] for item in payload.get('articles', [])])
+                              news=[item['news_id'] for item in payload.get('articles', [])],
+                              directional=bool(payload.get('hypothesis')),
+                              headlines_only=payload.get('headlines_only', False))
+
+    def _review_local(self, payload, ask, retrieve, trace):
+        """Require an actual lookup, then offer bounded follow-up searches."""
+        result = ask(payload, 'query')
+        while result.get('action') == 'query':
+            repeated = any((q['tool'], q['args']) == (result['tool'], result['args']) for q in trace)
+            if not repeated:
+                retrieve(result)
+            if not self.retriever.available_evidence_ids():
+                retrieve(dict(action='query', tool='sample_day', args={},
+                              why='初次检索为空，按时段和情绪补查'))
+            evidence = self.retriever.snapshot_evidence_items()
+            if not evidence:
+                raise ValueError('no local evidence')
+            more = not repeated and len(trace) < MAX_QUERIES and len(evidence) < len(self.retriever.items)
+            data = dict(payload, queries=trace, evidence=dict(items=evidence))
+            result = ask(data, 'either' if more else 'final')
+        return result
 
     def call(self, stage, payload):
         info = dict(status='pending', http_calls=0, tokens=0)
@@ -263,20 +301,25 @@ class _Day:
 
         context = dict(provider=self.provider.base, data=payload, prompt=pricing.PROMPTS[stage])
         if stage == 'local':
-            context['messages'] = [(r['_uid'], r['_text'], r.get('sentiment'), r.get('like_count'))
-                                   for r in self.retriever.items]
+            fields = ('_uid', '_text', '_seg', 'published_at', 'sentiment', 'price', 'action',
+                      'action_time', 'like_count', 'root_id', 'parent_id', 'depth')
+            context['messages'] = [[r.get(k) for k in fields] for r in self.retriever.items]
         identity = dict(self.identity, stage=stage, p_hash=_packet_hash(context))
         trace = []
         returned = []
 
         def retrieve(query):
+            if len(trace) >= MAX_QUERIES:
+                raise ValueError('too many local queries')
             before = set(self.retriever.available_evidence_ids())
-            material = self.retriever.execute(query['tool'], query['args'])
+            self.retriever.execute(query['tool'], query['args'])
             trace.append(query)
             returned.append(sorted(set(self.retriever.available_evidence_ids()) - before))
-            return material
 
         try:
+            if stage == 'local' and not self.retriever.items:
+                info['status'] = 'no_evidence'
+                return None
             cached = _read_stage_cache(self.db_path, self.cache_dir, **identity)
             if cached:
                 if stage == 'local':
@@ -292,37 +335,33 @@ class _Day:
                 info['status'] = 'offline_cache_miss' if self.offline else 'credential_unavailable'
                 return None
 
-            def ask(data, allow_query):
+            def ask(data, mode='final'):
                 schema = self._schema(stage, payload)
                 prompt = pricing.PROMPTS[stage] + pricing.COMMON
-                if allow_query:
-                    prompt += ('本轮必须只提交一次查询。sample_day 可抽取全日不同时段和立场，args 用 {}。'
+                if mode != 'final':
+                    prompt += ('本轮必须只提交一次查询。' if mode == 'query' else
+                               '可直接给结论，或仅提交一次不同的补充查询以核对反例。二选一。')
+                    prompt += ('查询格式如下。sample_day 可抽取全日不同时段和立场，args 用 {}。'
                                '查时段需 segment，查关键词需 keyword，若没有回复不要查回复。'
                                + contracts.encode(QUERY_SCHEMA))
-                else:
-                    prompt += contracts.encode(schema)
+                if mode != 'query':
+                    prompt += '结论格式如下。' + contracts.encode(schema)
                     if stage == 'local':
-                        prompt += ('检索结束，基于返回材料提交结论。严禁在任何输出字段出现以下字样，'
+                        prompt += ('提交结论时只引用已返回的材料。严禁在任何输出字段出现以下字样，'
                                    '即使引文也不允许：抄底、止损、目标价、做多、做空、逢低买、逢高卖。'
                                    '只概括情绪，例如“有乐观发言”，不要逐字引用，证据用编号。')
+                if mode != 'query':
+                    prompt += '若提交结论，顶层字段必须且只能是' + '、'.join(schema['required']) + '。不加包装。'
+                if mode != 'final':
+                    prompt += '若查询，只输出 action、tool、args、why 四个字段，action 固定为 query。'
+                prompt += '严禁添加 type 字段。'
                 raw, usage = opencode.complete(self.key, prompt, contracts.encode(data),
                                               max_tokens=1400, provider=self.provider,
                                               before_request=count, session=uuid.uuid4().hex)
                 info['tokens'] += int((usage or {}).get('total_tokens') or 0)
-                obj = json.loads(raw)
-                if allow_query:
-                    return contracts.validate(obj, QUERY_SCHEMA)
-                return _validate(obj, schema)
+                return _parse_response(json.loads(raw), schema, mode)
 
-            if stage == 'local' and self.retriever.items:
-                query = ask(payload, True)
-                evidence = retrieve(query)
-                if not returned[-1]:
-                    query = dict(action='query', tool='sample_day', args={}, why='初次检索为空，按时段和情绪补查')
-                    evidence = retrieve(query)
-                result = ask(dict(payload, query=query, evidence=evidence), False)
-            else:
-                result = ask(payload, False)
+            result = self._review_local(payload, ask, retrieve, trace) if stage == 'local' else ask(payload)
             _write_stage_cache(self.db_path, self.cache_dir, **identity, status='complete',
                                trigger_reasons=[], tool_trace=trace, finding=result,
                                tokens=info['tokens'], http_calls=info['http_calls'])
@@ -359,6 +398,10 @@ class _Day:
         cycle = self.packet['cycle']
         start, end = cycle['start'], cycle['end']
         symbol, name = self.packet['symbol'], self.packet['name']
+        if self.packet['mode'] == 'asof':
+            # Today's index cannot prove what a historical observer knew.
+            self.record['stages']['news'] = dict(status='no_point_in_time_archive', http_calls=0)
+            return None
         identity = dict(self.identity, stage='sources', p_hash=_packet_hash([name, start, end]))
         material = dict(status='unavailable', items=[], start=start, end=end, sources={})
         try:
@@ -367,15 +410,15 @@ class _Day:
                 material = cached['finding']
             elif self.offline or not self.key:
                 material['status'] = 'offline_cache_miss' if self.offline else 'credential_unavailable'
-            elif self.packet['mode'] == 'asof':
-                # Today's search index cannot prove what a historical observer knew.
-                material['status'] = 'no_point_in_time_archive'
             else:
                 material = search(symbol, name, start, end)
             items = material['items']
             if any(not cn_datetime(start) <= cn_datetime(x['published_at']) < cn_datetime(end)
                    for x in items):
                 raise ValueError('outside cycle')
+            fields = ('news_id', 'published_at', 'title', 'excerpt', 'source')
+            if any(not isinstance(item.get(k), str) for item in items for k in fields):
+                raise ValueError('invalid news material')
             if items and not cached:
                 _write_stage_cache(self.db_path, self.cache_dir, **identity, status='complete',
                                    trigger_reasons=[], tool_trace=[], finding=material, tokens=0, http_calls=0)
@@ -383,43 +426,52 @@ class _Day:
             if not items:
                 self.record['stages']['news'] = dict(status=material['status'], http_calls=0)
                 return None
-            articles = [{k: item[k] for k in ('news_id', 'published_at', 'title', 'excerpt', 'source')}
-                        for item in items]
-            return self.call('news', dict(symbol=symbol, name=name, start=start, end=end,
-                                         trade_date=self.day, prices=self.packet['prices'], articles=articles))
+            articles = [{k: item[k] for k in fields} for item in items]
+            for article in articles:
+                article['before_open'] = cn_datetime(article['published_at']) < cn_datetime(
+                    self.day + 'T09:30:00+08:00')
+            primary = self.record.get('local_analysis') or {}
+            direction = primary.get('judgment')
+            hypothesis = direction if direction in pricing.DIRECTIONS else None
+            return self.call('news', dict(
+                symbol=symbol, name=name, start=start, end=end, trade_date=self.day,
+                prices=self.packet['prices'], articles=articles,
+                before_open_ids=[a['news_id'] for a in articles if a['before_open']],
+                after_open_ids=[a['news_id'] for a in articles if not a['before_open']],
+                headlines_only=not any(pricing.has_excerpt(a) for a in articles),
+                question=self.record['final']['reason'], hypothesis=hypothesis,
+                at=primary.get('at'), rationale=primary.get('explanation')))
         except Exception as exc:
             self.record['stages']['news'] = dict(status='unavailable', reason=type(exc).__name__,
                                                  http_calls=0)
             return None
 
-    def investigate(self, search, pool):
-        local = pool.submit(self.call, 'local', self.packet)
-        news = pool.submit(self.check_news, search)
-        primary, external = local.result(), news.result()
-        self.record.update(local_analysis=primary, news_analysis=external, status='incomplete')
-        if primary is None or external is None:
+    def investigate(self):
+        primary = self.call('local', dict(self.packet, screening=self.record['final']))
+        self.record.update(local_analysis=primary, status='incomplete' if not primary else 'researched')
+
+    def corroborate(self, search, notify):
+        summary = self.record['final']
+        if not summary:
             return
-        combined = self.call('synthesis', dict(
-            trade_date=self.day, symbol=self.packet['symbol'], prices=self.packet['prices'],
-            summary=self.record['final'], local=primary, news=external))
-        if combined:
-            if ('insufficient' in (combined['judgment'], primary['judgment'], external['judgment'])
-                    or not primary['evidence_ids']):
-                combined = dict(combined, strength='weak')
-            elif combined['strength'] == 'strong' and (
-                    not any(a.get('excerpt') for a in self.record['news_sources']['items'])
-                    or combined['judgment'] != primary['judgment']):
-                combined = dict(combined, strength='moderate')
-            self.record.update(pricing=combined, status='researched')
+        local = self.record.get('local_analysis') or {}
+        requested = summary['needs_news'] or local.get('needs_news', False)
+        if not requested or search is None:
+            status = 'disabled' if search is None else 'not_needed'
+            self.record['stages']['news'] = dict(status=status, http_calls=0)
+            return
+        notify(f'核对同期新闻 {self.day}')
+        self.record['news_analysis'] = self.check_news(search)
 
     def finish(self):
-        combined = self.record.get('pricing')
-        local = self.record.get('local_analysis')
-        if combined or local:
-            self.record['research'] = dict(
-                direction=(combined or local)['judgment'],
-                strength=combined['strength'] if combined else 'weak',
-                source='synthesis' if combined else 'local_only')
+        primary = self.record.get('local_analysis')
+        if primary:
+            combined = pricing.combine(primary, self.record.get('news_analysis'),
+                                       self.record.get('news_sources', {}).get('items', []))
+            self.record['pricing'] = combined
+            self.record['research'] = dict(direction=combined['judgment'],
+                                           strength=combined['strength'], source=combined['source'])
+        self.record['brief'] = pricing.daily_brief(self.packet['cycle'], self.record)
         stages = list(self.record['stages'].values())
         self.record.update(evidence=self.retriever.snapshot_evidence_items(), local=self.retriever.local,
                            tokens=sum(x.get('tokens', 0) for x in stages),
@@ -429,7 +481,7 @@ class _Day:
 
 def run_daily_judgments(study, rows, *, provider=None, key=None, offline=False,
                         agent_mode='auto', budget=None, db_path=None, cache=None,
-                        notify=lambda message: None, news_search=None, name=''):
+                        notify=lambda message: None, news_search=None, enable_news=True, name=''):
     if agent_mode not in ('off', 'facts', 'single', 'auto', 'independent'):
         raise ValueError('研究 Agent 模式无效')
     if agent_mode in ('off', 'facts'):
@@ -448,9 +500,9 @@ def run_daily_judgments(study, rows, *, provider=None, key=None, offline=False,
     limit = config.get('daily_agent_days')
     if limit is not None:
         cycles = cycles[:max(0, int(limit))]
-    # Reserve one summary, two local calls, one news check and one synthesis per cycle.
+    # Reserve the screening, local queries, local finding and optional news call.
     cap = config.get('daily_http_budget')
-    cap = 5 * len(cycles) if cap is None else int(cap)
+    cap = (2 + MAX_QUERIES + int(enable_news)) * len(cycles) if cap is None else int(cap)
     counter = _Budget(cap if budget is None else min(cap, budget))
     days = []
     for cycle in cycles:
@@ -464,7 +516,7 @@ def run_daily_judgments(study, rows, *, provider=None, key=None, offline=False,
         days.append(day)
     if not days:
         return dict(status='no_complete_days', days=[], http_calls=0)
-    search = news_search or NewsSearch()
+    search = (news_search or NewsSearch()) if enable_news else None
     with ThreadPoolExecutor(max_workers=2) as pool:
         # Summary coverage takes precedence over optional deep research.
         def screen(day):
@@ -473,10 +525,14 @@ def run_daily_judgments(study, rows, *, provider=None, key=None, offline=False,
 
         for date in pool.map(screen, days):
             notify(f'日度总结 {date}')
-        for day in days:
-            if day.record['status'] == 'flagged' and agent_mode != 'single':
-                notify(f'错误定价核查 {day.day} · 本地与新闻并行')
-                day.investigate(search, pool)
+        flagged = [day for day in days if day.record['status'] == 'flagged' and agent_mode != 'single']
+        for day in flagged:
+            notify(f'本地证据复核 {day.day}')
+            day.investigate()
+        # Optional work cannot consume budget needed by another day's primary decision.
+        if agent_mode != 'single':
+            for day in days:
+                day.corroborate(search, notify)
     records = [day.finish() for day in days]
     done = {'summary_only', 'researched', 'no_discussion'} | ({'flagged'} if agent_mode == 'single' else set())
     status = 'complete' if all(row['status'] in done for row in records) else 'partial'

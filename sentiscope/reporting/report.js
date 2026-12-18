@@ -621,12 +621,18 @@
     }
     if (result) {
       add(panel, 'h3', result.headline);
-      add(panel, 'p', result.assessment);
-      const box = add(panel, 'div', '', 'question');
-      add(box, 'b', '全期定价判断');
-      add(box, 'span', result.pricing);
+      if (result.plain) {
+        const box = add(panel, 'div', '', 'question brief');
+        add(box, 'b', '先看结论');
+        add(box, 'span', result.plain);
+      }
       const detail = add(panel, 'details', '', 'period-detail');
-      add(detail, 'summary', '反证与验证方法');
+      detail.open = !result.plain;
+      add(detail, 'summary', '查看走势分析、定价线索与反证');
+      add(detail, 'p', result.assessment);
+      add(detail, 'h4', '阶段性定价线索');
+      add(detail, 'p', result.pricing);
+      add(detail, 'h4', '反证与验证方法');
       add(detail, 'p', result.limitation, 'sub');
       const links = add(panel, 'div', '', 'flex period-dates');
       add(links, 'small', '核对日期');
@@ -640,6 +646,13 @@
     }
     if (activeWindow) {
       const day = activeWindow.trade_date;
+      const brief = idx.dailyMap.get(day)?.brief;
+      if (brief) {
+        const box = add(panel, 'div', '', 'question brief');
+        add(box, 'b', shortDay(day) + ' · 当天发生了什么');
+        add(box, 'strong', brief.headline);
+        add(box, 'p', brief.detail);
+      }
       const pick = button(panel, '查看所选日期 ' + shortDay(day) + ' 详情　→', () => {
         if (idx.dailyMap.has(day)) openDailyJudgmentDrawer(day, pick);
         else openWindowDrawer(activeWindow.window_id, pick);
@@ -968,7 +981,8 @@
     no_point_in_time_archive: '缺少当时可见的新闻存档',
     possible_underpricing: '可能低估', possible_overpricing: '可能高估',
     explained: '存在合理解释', insufficient: '证据不足',
-    explains: '新闻可解释走势', conflicts: '新闻与走势不符', matched: '已检索',
+    disabled: '已关闭', not_needed: '无需佐证', no_evidence: '无可检索发言',
+    supports: '新闻支持本地假设', explains: '新闻可解释走势', conflicts: '新闻与假设冲突', matched: '已检索',
 
     arbitrated: '三阶段裁决',
     review_confirmed: '盲审确认',
@@ -1006,11 +1020,11 @@
       add(jump, 'b', `方向线索 · ${leads.length} 天`);
       for (const d of leads) {
         const {direction, strength, source} = d.research;
-        const tag = source === 'local_only' ? ' · 仅本地' : '';
+        const tag = source === 'local_only' ? ' · 本地' : ' · 新闻佐证';
         const btn = button(jump, `${d.trade_date.slice(5)} ${DAILY_STAGE_LABELS[direction]} · ${DAILY_STAGE_LABELS[strength]}${tag}`,
           () => openDailyJudgmentDrawer(d.trade_date, btn), 'link');
       }
-      add(panel, 'small', '方向是待验证的研究假设。强度指证据支持程度，不能解读为偏差幅度。仅本地表示综合核查未完成。');
+      add(panel, 'small', '方向是待验证的研究假设。强度指证据支持程度，不能解读为偏差幅度。本地复核可独立完成，新闻只作佐证。');
     }
 
     const wrap = add(panel, 'div', '', 'table');
@@ -1049,14 +1063,13 @@
       if (cyc.volume_ratio != null) add(vTd, 'small', `(${Number(cyc.volume_ratio).toFixed(2)}x)`);
       const sVal = winSentiment(cyc);
       add(add(tr, 'td', ''), 'span', fmt(sVal), tone(sVal));
-      add(add(tr, 'td', ''), 'b', dj.final?.regime || dj.draft?.regime || '—');
+      const summaryCell = add(tr, 'td', '', 'day-brief');
+      add(summaryCell, 'b', dj.brief?.headline || dj.final?.regime || '—');
       const result = dj.research?.direction || dj.pricing?.judgment || dj.status;
       const verdict = add(tr, 'td', '');
-      const local = dj.local_analysis?.judgment;
-      if (dj.research?.source === 'local_only') {
-        add(verdict, 'small', '仅本地 · 核查未完成', 'local-view');
-      } else if (local && local !== dj.pricing?.judgment) {
-        add(verdict, 'small', '本地 · ' + (DAILY_STAGE_LABELS[local] || local), 'local-view');
+      if (dj.research) {
+        const source = dj.research.source === 'corroborated' ? '本地 + 新闻佐证' : '本地复核';
+        add(verdict, 'small', source, 'local-view');
       }
       add(verdict, 'span', DAILY_STAGE_LABELS[result] || result || '—',
         dj.status === 'arbitrated' ? 'badge tag' : 'badge');
@@ -1934,7 +1947,8 @@
   function renderPricing(body, dj) {
     if (dj.research) {
       const r = dj.research;
-      const source = r.source === 'local_only' ? '仅本地 · 核查未完成' : '综合研判';
+      const at = {previous_close: '前收盘', open: '开盘', intraday: '盘中', close: '收盘'}[dj.pricing?.at];
+      const source = (r.source === 'local_only' ? '本地复核' : '本地复核 · 新闻佐证') + (at ? ' · ' + at : '');
       add(body, 'h4', `${DAILY_STAGE_LABELS[r.direction]} · 证据${DAILY_STAGE_LABELS[r.strength]} · ${source}`);
     }
     const p = dj.prices;
@@ -1944,7 +1958,9 @@
       + ' · 相对市场 ' + pp(p.excess_market_pp) + ' · 相对行业 ' + pp(p.excess_industry_pp));
     add(body, 'p', '超额涨跌幅用于描述相对表现，无法据此推算公允价值。', 'sub');
     if (dj.final) {
-      add(body, 'h4', dj.final.needs_research ? '值得进一步研究' : '本日无需深查');
+      const local = dj.final.needs_research ? '需查原文' : '未要求查原文';
+      const news = dj.final.needs_news || dj.local_analysis?.needs_news ? '需查新闻' : '未要求查新闻';
+      add(body, 'h4', local + ' · ' + news);
       add(body, 'p', dj.final.reason);
       const event = current.study.events?.find(e => e.trade_date === dj.trade_date && e.rules?.includes('pricing'));
       if (event) {
@@ -1954,10 +1970,10 @@
         }
       }
     }
-    for (const [title, row] of [['本地分析', dj.local_analysis], ['新闻核查', dj.news_analysis],
-                                ['综合判断', dj.pricing]]) {
+    for (const [title, row] of [['本地分析', dj.local_analysis], ['新闻核查', dj.news_analysis]]) {
       if (!row) continue;
       add(body, 'h4', title + ' · ' + (DAILY_STAGE_LABELS[row.judgment] || row.judgment));
+      if (row.strength) add(body, 'small', '本地证据强度 · ' + DAILY_STAGE_LABELS[row.strength]);
       add(body, 'p', row.explanation);
       if (row.counterargument) add(body, 'p', '反证 · ' + row.counterargument);
       if (row.falsifier) add(body, 'p', '证伪条件 · ' + row.falsifier);
@@ -1998,10 +2014,17 @@
     openDrawerWith('日度总结与错误定价识别 · ' + shortDay(tradeDate), body => {
       add(body, 'span', DAILY_STAGE_LABELS[dj.status] || dj.status || '—',
         dj.status === 'arbitrated' ? 'badge tag' : 'badge');
-      const stages = {summary: '日度总结', local: '本地分析', news: '新闻核查', synthesis: '综合判断', draft: '初稿', gate: '复审判断', review: '独立复审', final: '裁决'};
+      const stages = {summary: '日度总结', local: '本地分析', news: '新闻核查', draft: '初稿', gate: '复审判断', review: '独立复审', final: '裁决'};
       for (const [name, info] of Object.entries(dj.stages || {})) {
         const state = DAILY_STAGE_LABELS[info.status] || info.status;
         add(body, 'p', [stages[name] || name, state, info.reason].filter(Boolean).join(' · '), 'sub');
+      }
+      if (dj.brief) {
+        const intro = add(body, 'div', '', 'question brief');
+        add(intro, 'b', '当天怎么看');
+        add(intro, 'strong', dj.brief.headline);
+        add(intro, 'p', dj.brief.detail);
+        add(intro, 'small', '按帖子计数，同一人可能多次发言。自述买卖未经成交记录核实。');
       }
       const f = dj.final || dj.draft;
       if (f) {
@@ -2246,14 +2269,14 @@
       add(body, 'p', `净交易倾向 B = (买入 + 加仓 − 卖出 − 减仓) ÷ 当前四类操作总数，门槛 ${idx.thresholds.b_min} 条。`);
       const cfg = man.config || {};
       if (man.research_path === 'pricing') {
-        add(body, 'p', '样本门槛仅作提示。每个入选完整交易周期由一位模型总结并决定是否深查。缺少有效行情时暂停定价研究。');
+        add(body, 'p', '样本门槛仅作提示。日报分别决定是否查原文、是否查新闻。查原文后也可补查新闻。仅收盘时仍有方向的线索进入后续收益跟踪。缺少有效行情时暂停定价研究。');
       } else add(body, 'p', `触发参数：sentiment_cut ≥ ${cfg.sentiment_cut ?? 0.3}，move_pct ≥ ${cfg.move_pct ?? 1.0}%，最低独立作者 ${cfg.authors_min ?? 5} 位，作者键覆盖率 ≥ ${cfg.author_coverage_min ?? 0.8}。`);
 
       if (idx.dailyJudgments.some(d => d.research)) {
         add(body, 'h3', '方向与证据');
         add(body, 'p', 'S 包括对标的的即时感受，E 要求明确预期，B 只计当前自述买卖。单纯涨跌事实不代表作者态度。');
         add(body, 'p', '本地研判先查本交易周期的脱敏原文片段，每条至多 140 字。检索与实际引用分别计数，点击证据编号可回看原文。');
-        add(body, 'p', '仅本地或证据链不足标为弱。新闻只有标题、或综合方向与本地不一致时，证据至多为中。可能高估和可能低估仅供后续验证。');
+        add(body, 'p', '程序保留本地方向，只有明确支持且引用正文摘录的新闻可将证据提升一级，最高为强。缺失、仅标题或相反信息均不加分，反例单列。');
       }
       add(body, 'h3', '作者处理与版本');
       add(body, 'p', `高粉长文门槛：粉丝 ≥ ${rules.min_fans}，正文 ≥ ${rules.long_chars} 字，权重乘 ${rules.long_weight}；官方标识：${rules.official_markers.join(' / ')}。`);

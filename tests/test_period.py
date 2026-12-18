@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from sentiscope.analysis.daily_agents import run_daily_judgments
-from sentiscope.analysis.period import summarize_period
+from sentiscope.analysis.period import period_packet, summarize_period
 from sentiscope.providers.news import NewsSearch
 
 
@@ -21,7 +21,7 @@ class PeriodTest(unittest.TestCase):
                         pct_chg=1, is_complete=i != 7) for i, d in enumerate(self.days)]
         self.study = dict(manifest=dict(symbol='SH600887', snapshot_id='test', mode='review'),
                           windows=windows)
-        self.finding = dict(headline='阶段分歧', assessment='持续性待核查', pricing='证据不足',
+        self.finding = dict(headline='阶段分歧', plain='发言太少，还看不清。', assessment='持续性待核查', pricing='证据不足',
                             limitation='样本不足', dates=self.days[1:3])
 
     def test_all_days_cache_and_date_validation(self):
@@ -33,7 +33,7 @@ class PeriodTest(unittest.TestCase):
                 self.assertNotIn('private-text', payload)
                 return json.dumps(self.finding), {}
             return json.dumps(dict(trade_date=data['trade_date'], regime='分歧', summary='样本有限',
-                                   reason='暂无异常', needs_research=False, metric_ids=['M008'])), {}
+                                   reason='暂无异常', needs_research=False, needs_news=False, metric_ids=['M008'])), {}
 
         with patch('sentiscope.providers.opencode.complete', side_effect=respond) as model:
             rows = run_daily_judgments(self.study, [], **self.options)['days']
@@ -51,6 +51,24 @@ class PeriodTest(unittest.TestCase):
             self.finding['dates'] = [self.days[-1]]
             invalid = summarize_period(self.study, rows, **self.options)
             self.assertEqual(invalid['status'], 'validation_failed')
+
+    def test_aligned_curves_and_only_compact_sections(self):
+        windows = self.study['windows'][:2]
+        windows[0].update(close=10, S=0, E=-1, E_n=1)
+        windows[1].update(close=11, S=1, B=0.5, B_n=4)
+        records = [dict(trade_date=w['trade_date'], status='summary_only',
+                        final=dict(summary='当日小结', reason='private', needs_research=False),
+                        local_analysis='private', news_analysis=dict(explanation='private'), evidence='private')
+                   for w in reversed(windows)]
+        packet = period_packet(self.study['manifest'], windows, records)
+        self.assertNotIn('private', json.dumps(packet))
+        curves = packet['curves']
+        self.assertEqual(curves['dates'], self.days[:2])
+        self.assertEqual(curves['close'], [10, 11])
+        self.assertEqual(curves['S'], [0, 1])
+        self.assertEqual(curves['E'], [-1, None])
+        self.assertEqual(curves['B'], [None, 0.5])
+        self.assertEqual(packet['days'][0]['summary'], '当日小结')
 
     def test_historical_index(self):
         def fetch(symbol, page=1):
